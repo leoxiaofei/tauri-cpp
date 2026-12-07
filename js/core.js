@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // Core IPC/event bridge injected into every webview before page load.
-// This is the C++ counterpart of Tauri's `core.js` + `ipc-protocol.js`.
+// Supports the three native transports used by the backends:
+//   * WebView2  -> window.chrome.webview.postMessage
+//   * WKWebView -> window.webkit.messageHandlers.tauri.postMessage
+//   * WebKitGTK -> window.webkit.messageHandlers.tauri.postMessage
+// Host -> page delivery is either the WebView2 "message" event or
+// `__TAURI_INTERNALS__.receiveJson(<json string>)` evaluated by the host.
 ;(function () {
   'use strict'
 
@@ -10,7 +15,24 @@
     return
   }
 
-  const bridge = window.chrome && window.chrome.webview
+  const webview2 = window.chrome && window.chrome.webview
+  const webkit =
+    window.webkit &&
+    window.webkit.messageHandlers &&
+    window.webkit.messageHandlers.tauri
+
+  function postRaw(payload) {
+    if (webview2 && typeof webview2.postMessage === 'function') {
+      webview2.postMessage(payload)
+      return
+    }
+    if (webkit && typeof webkit.postMessage === 'function') {
+      webkit.postMessage(payload)
+      return
+    }
+    throw new Error('no IPC transport is available')
+  }
+
   const internals = window.__TAURI_INTERNALS__ || {}
 
   // ---- callback registry -------------------------------------------------
@@ -41,14 +63,10 @@
   // ---- invoke ------------------------------------------------------------
   function invoke(command, payload, options) {
     return new Promise((resolve, reject) => {
-      if (!bridge) {
-        reject(new Error('window.chrome.webview is not available'))
-        return
-      }
       const callbackId = transformCallback(resolve, true)
       const errorId = transformCallback(reject, true)
       try {
-        bridge.postMessage(
+        postRaw(
           JSON.stringify({
             cmd: command,
             callbackId,
@@ -64,7 +82,7 @@
     })
   }
 
-  // ---- message dispatch (C++ -> JS) --------------------------------------
+  // ---- message dispatch (host -> JS) -------------------------------------
   const eventListeners = Object.create(null)
 
   function dispatchMessage(message) {
@@ -92,8 +110,24 @@
     }
   }
 
-  if (bridge) {
-    bridge.addEventListener('message', (event) => dispatchMessage(event.data))
+  if (webview2) {
+    webview2.addEventListener('message', (event) => dispatchMessage(event.data))
+  }
+
+  function receive(value) {
+    if (typeof value === 'string') {
+      try {
+        dispatchMessage(JSON.parse(value))
+      } catch (error) {
+        console.error('[tauri] invalid message', error)
+      }
+      return
+    }
+    dispatchMessage(value)
+  }
+
+  function receiveJson(text) {
+    receive(text)
   }
 
   function registerEventListener(event, id, handler) {
@@ -111,6 +145,8 @@
   internals.transformCallback = transformCallback
   internals.unregisterCallback = unregisterCallback
   internals.runCallback = runCallback
+  internals.receive = receive
+  internals.receiveJson = receiveJson
   internals.registerEventListener = registerEventListener
   internals.unregisterEventListener = unregisterEventListener
   internals.metadata = internals.metadata || {

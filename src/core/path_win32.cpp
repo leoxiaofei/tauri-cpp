@@ -11,7 +11,7 @@
 #include <array>
 #include <system_error>
 
-#include "strings.hpp"
+#include "utf.hpp"
 
 namespace tauri::path {
 namespace {

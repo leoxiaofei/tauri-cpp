@@ -25,8 +25,14 @@ TEST_CASE("application directories are derived from the app name") {
   CHECK_FALSE(local.empty());
   CHECK(config.filename() == "tauri-cpp-tests");
   CHECK(local.filename() == "tauri-cpp-tests");
+#if defined(_WIN32)
   CHECK(resolver.app_cache_dir().filename() == "cache");
   CHECK(resolver.app_log_dir().filename() == "logs");
+#else
+  CHECK_FALSE(resolver.app_cache_dir().empty());
+  CHECK(resolver.app_cache_dir() != resolver.app_config_dir());
+  CHECK_FALSE(resolver.app_log_dir().empty());
+#endif
 }
 
 TEST_CASE("well known directories resolve") {

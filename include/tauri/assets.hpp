@@ -15,6 +15,15 @@
 
 namespace tauri {
 
+/// Default origin of the asset protocol: a custom `https` host on Windows
+/// (WebView2 intercepts `https://tauri.localhost/`), a real custom scheme on
+/// macOS and Linux (`tauri://localhost/`).
+#if defined(_WIN32)
+inline constexpr const char* kDefaultAssetOrigin = "https://tauri.localhost/";
+#else
+inline constexpr const char* kDefaultAssetOrigin = "tauri://localhost/";
+#endif
+
 /// A resolved asset: immutable bytes plus the MIME type.
 struct Asset {
   std::string_view bytes;
@@ -32,7 +41,7 @@ class AssetResolver {
 
   /// Builds a resolver over an in-memory table (generated code).
   static AssetResolver from_table(const std::unordered_map<std::string, std::string>* table,
-                                  std::string base_url = "https://tauri.localhost/");
+                                  std::string base_url = kDefaultAssetOrigin);
 
   /// Builds a resolver that serves files from `directory`.
   static Result<AssetResolver> from_directory(const std::filesystem::path& directory);
@@ -52,7 +61,7 @@ class AssetResolver {
  private:
   const std::unordered_map<std::string, std::string>* table_ = nullptr;
   std::optional<std::filesystem::path> directory_;
-  std::string base_url_ = "https://tauri.localhost/";
+  std::string base_url_ = kDefaultAssetOrigin;
   mutable std::unordered_map<std::string, std::string> mime_cache_;
 };
 

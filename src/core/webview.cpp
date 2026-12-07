@@ -10,7 +10,7 @@
 #include <utility>
 
 #include "core/internal.hpp"
-#include "runtime/win32/runtime.hpp"
+#include "runtime.hpp"
 #include "tauri/app.hpp"
 #include "tauri/async.hpp"
 #include "tauri/log.hpp"

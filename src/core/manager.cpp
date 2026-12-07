@@ -10,8 +10,7 @@
 #include <algorithm>
 #include <utility>
 
-#include "runtime/win32/runtime.hpp"
-#include "strings.hpp"
+#include "runtime.hpp"
 #include "tauri/async.hpp"
 #include "tauri/log.hpp"
 #include "tauri/path.hpp"
@@ -66,12 +65,11 @@ Theme parse_theme(const JsonRef& value) {
 
 void window_set_title(CommandContext& ctx, const JsonRef& args) {
   auto window = resolve_target(ctx, args);
-  window->window->set_title(utf8_to_wide(args.require("value").str()));
+  window->window->set_title(std::string(args.require("value").str()));
 }
 
 std::string window_title(CommandContext& ctx, const JsonRef& args) {
-  auto window = resolve_target(ctx, args);
-  return wide_to_utf8(window->window->title());
+  return resolve_target(ctx, args)->window->title();
 }
 
 void window_set_size(CommandContext& ctx, const JsonRef& args) {

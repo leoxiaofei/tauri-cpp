@@ -23,32 +23,57 @@ set(TAURI_CORE_SOURCES
     core/event.cpp
     core/ipc.cpp
     core/assets.cpp
-    core/path.cpp
     core/manager.cpp
     core/app.cpp
     core/window.cpp
     core/webview.cpp
     core/webview_window.cpp
-    core/scripts.cpp
-    runtime/win32/runtime.cpp)
+    core/scripts.cpp)
 
-add_library(tauri STATIC ${TAURI_CORE_SOURCES} "${TAURI_GENERATED_DIR}/scripts.generated.hpp")
+if(WIN32)
+  set(TAURI_PLATFORM_SOURCES runtime/win32/runtime.cpp core/path_win32.cpp)
+  set(TAURI_RUNTIME_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32")
+elseif(APPLE)
+  set(TAURI_PLATFORM_SOURCES runtime/macos/runtime.mm core/path_posix.cpp)
+  set(TAURI_RUNTIME_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/macos")
+elseif(UNIX)
+  set(TAURI_PLATFORM_SOURCES runtime/linux/runtime.cpp core/path_posix.cpp)
+  set(TAURI_RUNTIME_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/linux")
+else()
+  message(FATAL_ERROR "Unsupported platform for the tauri-cpp runtime")
+endif()
+
+add_library(tauri STATIC ${TAURI_CORE_SOURCES} ${TAURI_PLATFORM_SOURCES}
+                         "${TAURI_GENERATED_DIR}/scripts.generated.hpp")
 
 add_library(tauri::tauri ALIAS tauri)
 
 target_include_directories(
   tauri PUBLIC "${PROJECT_SOURCE_DIR}/include"
-  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${TAURI_GENERATED_DIR}")
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime"
+          "${TAURI_RUNTIME_INCLUDE}" "${TAURI_GENERATED_DIR}")
 
-target_link_libraries(
-  tauri
-  PUBLIC tauri_yyjson spdlog::spdlog tauri_asio tauri_expected
-  PRIVATE tauri_webview2 comctl32 shlwapi shell32 user32 gdi32 ole32 oleaut32 uuid
-          dwmapi uxtheme advapi32 version)
-
-target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=1
-                                   PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
+target_link_libraries(tauri PUBLIC tauri_yyjson spdlog::spdlog tauri_asio tauri_expected)
 target_compile_features(tauri PUBLIC cxx_std_17)
 
-set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
+if(WIN32)
+  target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=1
+                                   PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(
+    tauri PRIVATE tauri_webview2 comctl32 shlwapi shell32 user32 gdi32 ole32 oleaut32 uuid
+                  dwmapi uxtheme advapi32 version)
+  set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
+elseif(APPLE)
+  target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=0
+                                    PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(tauri PRIVATE "-framework Cocoa" "-framework WebKit"
+                                      "-framework QuartzCore" "-framework UniformTypeIdentifiers")
+  set_source_files_properties(runtime/macos/runtime.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
+else()
+  target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=0
+                                    PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(tauri PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK)
+  set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
+endif()
 

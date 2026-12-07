@@ -1,7 +1,7 @@
 // Copyright 2019-2026 Tauri-C++ contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// Win32 + WebView2 runtime (internal).
+// Win32 + WebView2 backend (internal).
 #pragma once
 
 #include <windows.h>
@@ -18,143 +18,9 @@
 #include <string>
 #include <vector>
 
-#include "tauri/config.hpp"
-#include "tauri/dpi.hpp"
-#include "tauri/error.hpp"
+#include "runtime_common.hpp"
 
 namespace tauri::detail {
-
-struct WebviewCore;
-class WebViewHost;
-
-/// Options used to create a native window.
-struct WindowOptions {
-  std::wstring title;
-  int width = 800;
-  int height = 600;
-  int x = CW_USEDEFAULT;
-  int y = CW_USEDEFAULT;
-  int min_width = 0;
-  int min_height = 0;
-  int max_width = 0;
-  int max_height = 0;
-  bool resizable = true;
-  bool maximizable = true;
-  bool minimizable = true;
-  bool closable = true;
-  bool decorations = true;
-  bool transparent = false;
-  bool always_on_top = false;
-  bool always_on_bottom = false;
-  bool visible = true;
-  bool center = false;
-  bool fullscreen = false;
-  bool maximized = false;
-  bool focused = true;
-  bool skip_taskbar = false;
-  bool shadow = true;
-  bool devtools = true;
-  bool zoom_hotkeys = false;
-  Theme theme = Theme::Auto;
-  std::wstring background_color;
-};
-
-/// Options used to create a WebView2 instance.
-struct WebViewOptions {
-  std::wstring user_data_directory;
-  std::wstring additional_browser_args;
-  std::string user_agent;
-  bool devtools = true;
-  bool transparent = false;
-  bool zoom_hotkeys = false;
-  double zoom_factor = 1.0;
-};
-
-/// Win32 top-level window plus a WebView2 child.
-class WindowImpl {
- public:
-  WindowImpl();
-  ~WindowImpl();
-
-  WindowImpl(const WindowImpl&) = delete;
-  WindowImpl& operator=(const WindowImpl&) = delete;
-
-  Result<void> create(WebviewCore* owner, const WindowOptions& options,
-                      const WebViewOptions& web_options);
-  void destroy();
-
-  [[nodiscard]] HWND hwnd() const noexcept { return hwnd_; }
-  [[nodiscard]] bool is_valid() const noexcept { return hwnd_ != nullptr && IsWindow(hwnd_); }
-  [[nodiscard]] double scale_factor() const noexcept { return scale_factor_; }
-  [[nodiscard]] WebViewHost* webview() const noexcept { return webview_; }
-
-  void set_title(const std::wstring& title);
-  [[nodiscard]] std::wstring title() const;
-  void set_size(int width, int height);
-  [[nodiscard]] PhysicalSize inner_size() const;
-  [[nodiscard]] PhysicalSize outer_size() const;
-  void set_position(int x, int y);
-  [[nodiscard]] PhysicalPosition outer_position() const;
-  void set_resizable(bool resizable);
-  [[nodiscard]] bool is_resizable() const;
-  void set_decorations(bool decorations);
-  [[nodiscard]] bool is_decorated() const;
-  void set_always_on_top(bool value);
-  [[nodiscard]] bool is_always_on_top() const;
-  void set_fullscreen(bool fullscreen);
-  [[nodiscard]] bool is_fullscreen() const;
-  void set_maximized(bool maximized);
-  [[nodiscard]] bool is_maximized() const;
-  void set_minimized(bool minimized);
-  [[nodiscard]] bool is_minimized() const;
-  void set_visible(bool visible);
-  [[nodiscard]] bool is_visible() const;
-  void set_focus();
-  void set_skip_taskbar(bool skip);
-  void set_theme(Theme theme);
-  [[nodiscard]] Theme theme() const;
-  void center();
-  void start_dragging();
-  void set_size_limits(int min_width, int min_height, int max_width, int max_height);
-
-  /// Sends the close request through the owner; destroys when accepted.
-  void request_close();
-  /// Destroys the native window immediately.
-  void force_destroy();
-
-  void set_webview_bounds();
-  /// Attaches a (not owned) WebView2 host to the window.
-  void set_webview(WebViewHost* host) noexcept { webview_ = host; }
-
-  /// Native window procedure dispatch (called by the class WndProc).
-  LRESULT handle_message(UINT message, WPARAM wparam, LPARAM lparam);
-
- private:
-  static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
-  void on_dpi_changed(UINT dpi);
-  void apply_theme();
-
-  HWND hwnd_ = nullptr;
-  WebviewCore* owner_ = nullptr;
-  WebViewHost* webview_ = nullptr;
-  double scale_factor_ = 1.0;
-  UINT dpi_ = 96;
-  int width_ = 800;
-  int height_ = 600;
-  bool resizable_ = true;
-  bool decorations_ = true;
-  bool always_on_top_ = false;
-  bool fullscreen_ = false;
-  bool maximized_ = false;
-  bool skip_taskbar_ = false;
-  bool destroy_requested_ = false;
-  Theme theme_ = Theme::Auto;
-  RECT restore_rect_{};
-  bool min_tracking_set_ = false;
-  POINT min_tracking_size_{};
-  bool max_tracking_set_ = false;
-  POINT max_tracking_size_{};
-};
 
 /// Win32 message loop and main-thread task queue.
 class EventLoop {
@@ -190,6 +56,91 @@ class EventLoop {
   bool initialized_ = false;
 };
 
+/// Win32 top-level window (the WebView2 child is attached separately).
+class WindowImpl {
+ public:
+  WindowImpl();
+  ~WindowImpl();
+
+  WindowImpl(const WindowImpl&) = delete;
+  WindowImpl& operator=(const WindowImpl&) = delete;
+
+  Result<void> create(WebviewCore* owner, const WindowOptions& options);
+  void destroy();
+
+  [[nodiscard]] bool is_valid() const noexcept { return hwnd_ != nullptr && IsWindow(hwnd_); }
+  [[nodiscard]] void* native_handle() const noexcept { return hwnd_; }
+  [[nodiscard]] double scale_factor() const noexcept { return scale_factor_; }
+
+  void set_title(const std::string& title);
+  [[nodiscard]] std::string title() const;
+  void set_size(int width, int height);
+  [[nodiscard]] PhysicalSize inner_size() const;
+  [[nodiscard]] PhysicalSize outer_size() const;
+  void set_position(int x, int y);
+  [[nodiscard]] PhysicalPosition outer_position() const;
+  void set_resizable(bool resizable);
+  [[nodiscard]] bool is_resizable() const;
+  void set_decorations(bool decorations);
+  [[nodiscard]] bool is_decorated() const;
+  void set_always_on_top(bool value);
+  [[nodiscard]] bool is_always_on_top() const;
+  void set_fullscreen(bool fullscreen);
+  [[nodiscard]] bool is_fullscreen() const;
+  void set_maximized(bool maximized);
+  [[nodiscard]] bool is_maximized() const;
+  void set_minimized(bool minimized);
+  [[nodiscard]] bool is_minimized() const;
+  void set_visible(bool visible);
+  [[nodiscard]] bool is_visible() const;
+  void set_focus();
+  void set_skip_taskbar(bool skip);
+  void set_theme(Theme theme);
+  [[nodiscard]] Theme theme() const;
+  void center();
+  void start_dragging();
+  void set_size_limits(int min_width, int min_height, int max_width, int max_height);
+  void set_background_color(const std::string& color);
+
+  /// Sends the close request through the owner; destroys when accepted.
+  void request_close();
+  /// Destroys the native window immediately.
+  void force_destroy();
+
+  /// Attaches a (not owned) web engine host to the window.
+  void set_webview(WebViewHost* host) noexcept { webview_ = host; }
+  void set_webview_bounds();
+
+  /// Native window procedure dispatch (called by the class WndProc).
+  LRESULT handle_message(UINT message, WPARAM wparam, LPARAM lparam);
+
+ private:
+  static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+  void on_dpi_changed(UINT dpi);
+  void apply_theme();
+
+  HWND hwnd_ = nullptr;
+  WebviewCore* owner_ = nullptr;
+  WebViewHost* webview_ = nullptr;
+  double scale_factor_ = 1.0;
+  UINT dpi_ = 96;
+  int width_ = 800;
+  int height_ = 600;
+  bool resizable_ = true;
+  bool decorations_ = true;
+  bool always_on_top_ = false;
+  bool fullscreen_ = false;
+  bool maximized_ = false;
+  bool skip_taskbar_ = false;
+  bool destroy_requested_ = false;
+  Theme theme_ = Theme::Auto;
+  RECT restore_rect_{};
+  bool min_tracking_set_ = false;
+  POINT min_tracking_size_{};
+  bool max_tracking_set_ = false;
+  POINT max_tracking_size_{};
+};
+
 /// WebView2 controller hosted by a Win32 window.
 class WebViewHost {
  public:
@@ -199,11 +150,10 @@ class WebViewHost {
   WebViewHost(const WebViewHost&) = delete;
   WebViewHost& operator=(const WebViewHost&) = delete;
 
-  Result<void> create(HWND parent, const WindowOptions& window, const WebViewOptions& options);
+  Result<void> create(WindowImpl* parent, const WebViewOptions& options);
   void destroy();
 
   [[nodiscard]] bool is_ready() const noexcept { return ready_; }
-  [[nodiscard]] HWND hwnd() const noexcept { return parent_; }
 
   void set_bounds(int x, int y, int width, int height);
   void set_visible(bool visible);
@@ -226,17 +176,7 @@ class WebViewHost {
   class Impl;
   std::unique_ptr<Impl> impl_;
   WebviewCore* owner_ = nullptr;
-  HWND parent_ = nullptr;
   bool ready_ = false;
 };
-
-/// All monitors attached to the system.
-std::vector<Monitor> available_monitors();
-
-/// Monitor containing the given physical point.
-std::optional<Monitor> monitor_from_point(double x, double y);
-
-/// Current physical cursor position.
-PhysicalPosition cursor_position();
 
 }  // namespace tauri::detail

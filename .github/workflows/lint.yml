@@ -71,7 +71,7 @@ jobs:
       - name: Check C/C++ formatting
         if: steps.style.outputs.enabled == 'true'
         run: |
-          $pathspecs = @('*.c', '*.cc', '*.cpp', '*.cxx', '*.h', '*.hh', '*.hpp', '*.hxx')
+          $pathspecs = @('*.c', '*.cc', '*.cpp', '*.cxx', '*.h', '*.hh', '*.hpp', '*.hxx', '*.m', '*.mm')
           $files = @(git ls-files -- $pathspecs)
           if ($files.Count -eq 0) {
             Write-Host 'No tracked C/C++ sources; nothing to check.'
@@ -92,4 +92,5 @@ jobs:
             exit 1
           }
 
-          Write-Host "All $($files.Count) tracked C/C++ files are clang-format clean."
+          Write-Host "All $($files.Count) tracked C/C++/Objective-C++ files are clang-format clean."
+

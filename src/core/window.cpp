@@ -8,8 +8,7 @@
 #include <utility>
 
 #include "core/internal.hpp"
-#include "core/strings.hpp"
-#include "runtime/win32/runtime.hpp"
+#include "runtime.hpp"
 #include "tauri/app.hpp"
 #include "tauri/async.hpp"
 
@@ -26,12 +25,10 @@ AppHandle Window::app_handle() const {
 }
 
 void Window::set_title(std::string_view title) const {
-  if (is_valid()) impl_->window->set_title(detail::utf8_to_wide(title));
+  if (is_valid()) impl_->window->set_title(std::string(title));
 }
 
-std::string Window::title() const {
-  return is_valid() ? detail::wide_to_utf8(impl_->window->title()) : std::string();
-}
+std::string Window::title() const { return is_valid() ? impl_->window->title() : std::string(); }
 
 void Window::set_size(Size size) const {
   if (!is_valid()) return;
@@ -187,7 +184,7 @@ void Window::unlisten(EventId id) const {
 }
 
 void* Window::native_handle() const {
-  return is_valid() ? static_cast<void*>(impl_->window->hwnd()) : nullptr;
+  return is_valid() ? impl_->window->native_handle() : nullptr;
 }
 
 }  // namespace tauri

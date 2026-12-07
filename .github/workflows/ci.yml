@@ -2,11 +2,13 @@ name: CI
 
 # Compile and test tauri-cpp on every push and pull request.
 #
-# The runtime is Windows-only (Win32 + WebView2), so the whole matrix runs on
-# the Windows runner with the preinstalled Visual Studio toolchain (MSVC v143,
-# CMake, Ninja). Third-party dependencies are git submodules pinned by SHA and
-# are checked out recursively; the WebView2 SDK is a NuGet download performed
-# by cmake/WebView2.cmake at configure time and is cached between runs.
+# Three backend families are covered:
+#   * Windows  -> Win32 + WebView2 (SDK downloaded from NuGet and cached)
+#   * macOS    -> AppKit + WKWebView
+#   * Linux    -> GTK3 + WebKitGTK 4.1
+#
+# Third-party dependencies are git submodules pinned by SHA and are checked out
+# recursively.
 
 on:
   push:
@@ -20,14 +22,9 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    # PowerShell is the default on Windows runners; pinned here for clarity.
-    shell: pwsh
-
 jobs:
-  build:
-    name: build (${{ matrix.build_type }})
+  windows:
+    name: windows (${{ matrix.build_type }})
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
@@ -39,7 +36,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # third_party/{yyjson,spdlog,asio,doctest,expected} are submodules.
           submodules: recursive
           fetch-depth: 1
 
@@ -49,6 +45,7 @@ jobs:
           arch: x64
 
       - name: Verify the toolchain
+        shell: pwsh
         run: |
           foreach ($tool in 'cl', 'cmake', 'ninja') {
             $resolved = Get-Command $tool -ErrorAction SilentlyContinue
@@ -60,8 +57,7 @@ jobs:
 
       # cmake/WebView2.cmake downloads the Microsoft.Web.WebView2 NuGet package
       # into ${CMAKE_BINARY_DIR}/_deps/webview2 and extracts it there, so caching
-      # that directory skips the download. The key follows the cmake file (which
-      # pins the SDK version).
+      # that directory skips the download.
       - name: Cache the WebView2 SDK
         uses: actions/cache@v4
         with:
@@ -69,6 +65,61 @@ jobs:
           key: ${{ runner.os }}-webview2-${{ hashFiles('cmake/WebView2.cmake') }}
           restore-keys: |
             ${{ runner.os }}-webview2-
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DTAURI_BUILD_TESTS=ON
+          -DTAURI_BUILD_EXAMPLES=ON
+          -DTAURI_BUILD_BENCHMARKS=OFF
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config ${{ matrix.build_type }} -j 4
+
+      - name: Test
+        shell: pwsh
+        run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
+
+      - name: Upload the example executable
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hello-tauri-windows-${{ matrix.build_type }}
+          path: |
+            build/examples/**/*.exe
+            build/examples/**/*.dll
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
+  macos:
+    name: macos (${{ matrix.build_type }})
+    runs-on: macos-14
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Verify the toolchain
+        run: |
+          xcodebuild -version
+          cmake --version
+          ninja --version
+          clang --version
 
       - name: Configure
         run: >
@@ -84,17 +135,68 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
 
-      # Example binaries land in build/examples/<name>/. The glob is deliberately
-      # tolerant: a renamed or not-yet-added example warns instead of failing.
-      - name: Upload the example executable
+      - name: Upload the example binary
         if: matrix.build_type == 'Release'
         uses: actions/upload-artifact@v4
         with:
-          name: hello-tauri-${{ matrix.build_type }}
-          path: |
-            build/examples/**/*.exe
-            build/examples/**/*.dll
+          name: hello-tauri-macos-${{ matrix.build_type }}
+          path: build/examples/**/HelloTauri
           if-no-files-found: warn
-          # Re-running the job must not fail with a duplicate-artifact conflict.
+          overwrite: true
+          retention-days: 14
+
+  linux:
+    name: linux (${{ matrix.build_type }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install GTK3 and WebKitGTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Verify the toolchain
+        run: |
+          cmake --version
+          ninja --version
+          pkg-config --modversion gtk+-3.0
+          pkg-config --modversion webkit2gtk-4.1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DTAURI_BUILD_TESTS=ON
+          -DTAURI_BUILD_EXAMPLES=ON
+          -DTAURI_BUILD_BENCHMARKS=OFF
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.build_type }} -j 4
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
+
+      - name: Upload the example binary
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hello-tauri-linux-${{ matrix.build_type }}
+          path: build/examples/**/HelloTauri
+          if-no-files-found: warn
           overwrite: true
           retention-days: 14

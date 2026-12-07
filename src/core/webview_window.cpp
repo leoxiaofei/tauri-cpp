@@ -12,27 +12,11 @@
 #include <utility>
 
 #include "core/internal.hpp"
-#include "core/strings.hpp"
-#include "runtime/win32/runtime.hpp"
+#include "runtime.hpp"
 #include "tauri/log.hpp"
 
 namespace tauri {
 namespace {
-
-std::wstring user_data_directory(const Config& config) {
-  wchar_t buffer[MAX_PATH * 2]{};
-  const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH * 2);
-  std::filesystem::path base;
-  if (length > 0 && length < MAX_PATH * 2) {
-    base = std::filesystem::path(buffer);
-  } else {
-    base = std::filesystem::temp_directory_path();
-  }
-  base /= detail::utf8_to_wide(config.identifier.empty() ? config.product_name : config.identifier);
-  std::error_code error;
-  std::filesystem::create_directories(base, error);
-  return base.wstring();
-}
 
 std::string metadata_script(const std::string& label) {
   std::string script =
@@ -226,15 +210,15 @@ Result<WebviewWindow> WebviewWindowBuilder::build() {
   webview_core->is_visible = visible_;
 
   detail::WindowOptions window_options;
-  window_options.title = detail::utf8_to_wide(title_.empty() ? core_->config.product_name : title_);
+  window_options.title = title_.empty() ? core_->config.product_name : title_;
   window_options.width = static_cast<int>(width_);
   window_options.height = static_cast<int>(height_);
   window_options.min_width = static_cast<int>(min_width_.value_or(0));
   window_options.min_height = static_cast<int>(min_height_.value_or(0));
   window_options.max_width = static_cast<int>(max_width_.value_or(0));
   window_options.max_height = static_cast<int>(max_height_.value_or(0));
-  window_options.x = x_ ? static_cast<int>(*x_) : CW_USEDEFAULT;
-  window_options.y = y_ ? static_cast<int>(*y_) : CW_USEDEFAULT;
+  if (x_) window_options.x = static_cast<int>(*x_);
+  if (y_) window_options.y = static_cast<int>(*y_);
   window_options.resizable = resizable_;
   window_options.decorations = decorations_;
   window_options.transparent = transparent_;
@@ -250,22 +234,22 @@ Result<WebviewWindow> WebviewWindowBuilder::build() {
   window_options.zoom_hotkeys = zoom_hotkeys_;
 
   detail::WebViewOptions web_options;
-  web_options.user_data_directory = user_data_directory(core_->config);
+  web_options.app_identifier =
+      core_->config.identifier.empty() ? core_->config.product_name : core_->config.identifier;
   web_options.devtools = devtools_;
   web_options.transparent = transparent_;
   web_options.zoom_hotkeys = zoom_hotkeys_;
   web_options.user_agent = user_agent_;
-  web_options.additional_browser_args = detail::utf8_to_wide(additional_browser_args_);
+  web_options.additional_browser_args = additional_browser_args_;
 
   webview_core->window = std::make_unique<detail::WindowImpl>();
-  auto created = webview_core->window->create(webview_core.get(), window_options, web_options);
+  auto created = webview_core->window->create(webview_core.get(), window_options);
   if (!created) {
     return unexpected(created.error());
   }
 
   webview_core->webview = std::make_unique<detail::WebViewHost>(webview_core.get());
-  auto webview_created =
-      webview_core->webview->create(webview_core->window->hwnd(), window_options, web_options);
+  auto webview_created = webview_core->webview->create(webview_core->window.get(), web_options);
   if (!webview_created) {
     return unexpected(webview_created.error());
   }
@@ -286,7 +270,8 @@ Result<WebviewWindow> WebviewWindowBuilder::build() {
   webview_core->webview->flush_pending_scripts();
 
   if (webview_core->webview->is_ready()) {
-    const std::string url = url_.to_string(core_->assets.base_url(), true);
+    const bool use_https = core_->assets.base_url().rfind("https://", 0) == 0;
+    const std::string url = url_.to_string(core_->assets.base_url(), use_https);
     webview_core->current_url = url;
     spdlog::debug("navigating [{}] to {}", label_, url);
     webview_core->webview->navigate(url);

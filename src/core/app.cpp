@@ -13,9 +13,8 @@
 
 #include <spdlog/spdlog.h>
 #include "core/internal.hpp"
-#include "core/strings.hpp"
 
-#include "runtime/win32/runtime.hpp"
+#include "runtime.hpp"
 #include "tauri/async.hpp"
 #include "tauri/log.hpp"
 
@@ -33,10 +32,8 @@ std::string generate_invoke_key() {
 }
 
 std::filesystem::path executable_directory() {
-  wchar_t buffer[MAX_PATH * 2]{};
-  const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH * 2);
-  if (length == 0) return std::filesystem::current_path();
-  return std::filesystem::path(std::wstring(buffer, length)).parent_path();
+  const auto executable = detail::executable_path();
+  return executable.has_parent_path() ? executable.parent_path() : std::filesystem::current_path();
 }
 
 }  // namespace
@@ -337,17 +334,7 @@ void AppHandle::exit(int exit_code) const {
 }
 
 void AppHandle::restart() const {
-  wchar_t module[MAX_PATH * 2]{};
-  GetModuleFileNameW(nullptr, module, MAX_PATH * 2);
-  std::wstring command_line = GetCommandLineW();
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  if (CreateProcessW(module, command_line.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP,
-                     nullptr, nullptr, &startup, &process)) {
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-  }
+  detail::restart_process();
   exit(0);
 }
 

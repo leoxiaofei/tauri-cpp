@@ -6,15 +6,14 @@
 #include "runtime.hpp"
 
 #include <dwmapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <spdlog/spdlog.h>
-#include <windowsx.h>
 #include <wrl.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -23,6 +22,7 @@
 #include "../../core/internal.hpp"
 #include "tauri/async.hpp"
 #include "tauri/log.hpp"
+#include "utf.hpp"
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -33,25 +33,6 @@ namespace {
 constexpr wchar_t kWindowClassName[] = L"TauriCppWindow";
 constexpr wchar_t kTaskClassName[] = L"TauriCppTaskWindow";
 constexpr UINT kTaskMessage = WM_APP + 0x41;
-
-std::wstring utf8_to_wide(std::string_view text) {
-  if (text.empty()) return {};
-  const int size =
-      MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-  std::wstring out(static_cast<std::size_t>(size), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
-  return out;
-}
-
-std::string wide_to_utf8(std::wstring_view text) {
-  if (text.empty()) return {};
-  const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                       nullptr, 0, nullptr, nullptr);
-  std::string out(static_cast<std::size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size,
-                      nullptr, nullptr);
-  return out;
-}
 
 /// Pumps the thread message queue until `predicate` is true or the timeout
 /// elapses. WebView2 creation is asynchronous; the app is single threaded so we
@@ -94,72 +75,50 @@ void ensure_process_dpi_awareness() {
   });
 }
 
-BOOL CALLBACK monitor_enum_proc(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
-  auto* out = reinterpret_cast<std::vector<Monitor>*>(data);
-  MONITORINFOEXW info{};
-  info.cbSize = sizeof(info);
-  if (GetMonitorInfoW(monitor, &info)) {
-    Monitor entry;
-    entry.name = wide_to_utf8(info.szDevice);
-    entry.position = PhysicalPosition{info.rcMonitor.left, info.rcMonitor.top};
-    entry.size =
-        PhysicalSize{static_cast<std::uint32_t>(info.rcMonitor.right - info.rcMonitor.left),
-                     static_cast<std::uint32_t>(info.rcMonitor.bottom - info.rcMonitor.top)};
-    out->push_back(entry);
+std::wstring default_user_data_directory(const std::string& app_identifier) {
+  wchar_t buffer[MAX_PATH * 2]{};
+  const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH * 2);
+  std::filesystem::path base;
+  if (length > 0 && length < MAX_PATH * 2) {
+    base = std::filesystem::path(buffer);
+  } else {
+    base = std::filesystem::temp_directory_path();
   }
-  return TRUE;
+  const std::string name = app_identifier.empty() ? "tauri-cpp" : app_identifier;
+  base /= utf8_to_wide(name);
+  std::error_code error;
+  std::filesystem::create_directories(base, error);
+  return base.wstring();
 }
 
 }  // namespace
 
-std::vector<Monitor> available_monitors() {
-  std::vector<Monitor> monitors;
-  EnumDisplayMonitors(nullptr, nullptr, monitor_enum_proc, reinterpret_cast<LPARAM>(&monitors));
-  for (auto& monitor : monitors) {
-    POINT point{monitor.position.x, monitor.position.y};
-    HMONITOR handle = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-    UINT dpi = 96;
-    const auto get_dpi = reinterpret_cast<HRESULT(WINAPI*)(HMONITOR, int, UINT*)>(
-        GetProcAddress(GetModuleHandleW(L"shcore.dll"), "GetDpiForMonitor"));
-    if (get_dpi != nullptr) {
-      get_dpi(handle, 0, &dpi);
-    }
-    monitor.scale_factor.factor = static_cast<double>(dpi) / 96.0;
-  }
-  return monitors;
+// ---------------------------------------------------------------------------
+// Platform helpers
+// ---------------------------------------------------------------------------
+
+std::filesystem::path executable_path() {
+  wchar_t buffer[MAX_PATH * 2]{};
+  const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH * 2);
+  if (length == 0) return std::filesystem::current_path();
+  return std::filesystem::path(std::wstring(buffer, length));
 }
 
-std::optional<Monitor> monitor_from_point(double x, double y) {
-  std::optional<Monitor> result;
-  const POINT point{static_cast<LONG>(x), static_cast<LONG>(y)};
-  const HMONITOR target = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-  std::vector<Monitor> monitors;
-  EnumDisplayMonitors(nullptr, nullptr, monitor_enum_proc, reinterpret_cast<LPARAM>(&monitors));
-  for (auto& monitor : monitors) {
-    RECT rect{monitor.position.x, monitor.position.y,
-              monitor.position.x + static_cast<LONG>(monitor.size.width),
-              monitor.position.y + static_cast<LONG>(monitor.size.height)};
-    if (target != nullptr) {
-      MONITORINFO info{};
-      info.cbSize = sizeof(info);
-      if (GetMonitorInfoW(target, &info)) {
-        rect = info.rcMonitor;
-      }
-    }
-    if (point.x >= rect.left && point.x < rect.right && point.y >= rect.top &&
-        point.y < rect.bottom) {
-      result = monitor;
-      break;
-    }
+void restart_process() {
+  wchar_t module[MAX_PATH * 2]{};
+  GetModuleFileNameW(nullptr, module, MAX_PATH * 2);
+  std::wstring command_line = GetCommandLineW();
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (CreateProcessW(module, command_line.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP,
+                     nullptr, nullptr, &startup, &process)) {
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
   }
-  return result;
 }
 
-PhysicalPosition cursor_position() {
-  POINT point{};
-  GetCursorPos(&point);
-  return PhysicalPosition{point.x, point.y};
-}
+const char* default_asset_origin() { return "https://tauri.localhost/"; }
 
 // ---------------------------------------------------------------------------
 // EventLoop
@@ -284,8 +243,7 @@ int EventLoop::run() {
 WindowImpl::WindowImpl() = default;
 WindowImpl::~WindowImpl() { destroy(); }
 
-Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options,
-                                const WebViewOptions& web_options) {
+Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options) {
   owner_ = owner;
   ensure_process_dpi_awareness();
 
@@ -306,12 +264,9 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
   scale_factor_ = 1.0;
   theme_ = options.theme;
 
-  // Temporary window to discover the monitor DPI for the initial size.
-  const int logical_width = options.width;
-  const int logical_height = options.height;
   POINT origin{0, 0};
-  if (options.x != CW_USEDEFAULT) origin.x = options.x;
-  if (options.y != CW_USEDEFAULT) origin.y = options.y;
+  if (options.x.has_value()) origin.x = *options.x;
+  if (options.y.has_value()) origin.y = *options.y;
   HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
   {
     UINT dpi_x = 96;
@@ -323,14 +278,15 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
     scale_factor_ = static_cast<double>(dpi_) / 96.0;
   }
 
-  width_ = static_cast<int>(logical_width * scale_factor_);
-  height_ = static_cast<int>(logical_height * scale_factor_);
+  width_ = static_cast<int>(options.width * scale_factor_);
+  height_ = static_cast<int>(options.height * scale_factor_);
 
   DWORD style = WS_OVERLAPPEDWINDOW;
   if (!options.resizable) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
   if (!options.decorations) style = WS_POPUP;
   if (!options.minimizable) style &= ~WS_MINIMIZEBOX;
   if (!options.closable) style &= ~WS_SYSMENU;
+  if (!options.maximizable) style &= ~WS_MAXIMIZEBOX;
 
   DWORD ex_style = WS_EX_APPWINDOW;
   if (options.always_on_top) ex_style |= WS_EX_TOPMOST;
@@ -340,11 +296,11 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
   RECT rect{0, 0, width_, height_};
   AdjustWindowRectExForDpi(&rect, style, FALSE, ex_style, dpi_);
 
-  int x = options.x == CW_USEDEFAULT ? CW_USEDEFAULT : static_cast<int>(options.x * scale_factor_);
-  int y = options.y == CW_USEDEFAULT ? CW_USEDEFAULT : static_cast<int>(options.y * scale_factor_);
+  int x = options.x.has_value() ? static_cast<int>(*options.x * scale_factor_) : CW_USEDEFAULT;
+  int y = options.y.has_value() ? static_cast<int>(*options.y * scale_factor_) : CW_USEDEFAULT;
 
-  hwnd_ = CreateWindowExW(ex_style, kWindowClassName, options.title.c_str(), style, x, y,
-                          rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr,
+  hwnd_ = CreateWindowExW(ex_style, kWindowClassName, utf8_to_wide(options.title).c_str(), style, x,
+                          y, rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr,
                           GetModuleHandleW(nullptr), this);
   if (hwnd_ == nullptr) {
     return unexpected(Error::window("failed to create a native window"));
@@ -356,10 +312,9 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
   theme_ = options.theme;
   skip_taskbar_ = options.skip_taskbar;
 
+  set_size_limits(options.min_width, options.min_height, options.max_width, options.max_height);
   apply_theme();
   set_webview_bounds();
-  set_size_limits(static_cast<int>(options.min_width), static_cast<int>(options.min_height),
-                  static_cast<int>(options.max_width), static_cast<int>(options.max_height));
 
   if (options.center) center();
   if (options.maximized) ShowWindow(hwnd_, SW_MAXIMIZE);
@@ -371,29 +326,7 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
   }
 
   if (options.fullscreen) set_fullscreen(true);
-
-  (void)web_options;
   return {};
-}
-
-void WindowImpl::set_size_limits(int min_width, int min_height, int max_width, int max_height) {
-  if (hwnd_ == nullptr) return;
-  DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
-  DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
-  auto to_frame = [&](int width, int height, POINT& out) {
-    RECT rect{0, 0, width, height};
-    AdjustWindowRectExForDpi(&rect, style, FALSE, ex_style, dpi_);
-    out.x = rect.right - rect.left;
-    out.y = rect.bottom - rect.top;
-  };
-  if (min_width > 0 || min_height > 0) {
-    to_frame(min_width, min_height, min_tracking_size_);
-    min_tracking_set_ = true;
-  }
-  if (max_width > 0 || max_height > 0) {
-    to_frame(max_width, max_height, max_tracking_size_);
-    max_tracking_set_ = true;
-  }
 }
 
 void WindowImpl::destroy() {
@@ -432,17 +365,17 @@ void WindowImpl::set_webview_bounds() {
   webview_->set_bounds(0, 0, client.right - client.left, client.bottom - client.top);
 }
 
-void WindowImpl::set_title(const std::wstring& title) {
-  if (hwnd_ != nullptr) SetWindowTextW(hwnd_, title.c_str());
+void WindowImpl::set_title(const std::string& title) {
+  if (hwnd_ != nullptr) SetWindowTextW(hwnd_, utf8_to_wide(title).c_str());
 }
 
-std::wstring WindowImpl::title() const {
+std::string WindowImpl::title() const {
   if (hwnd_ == nullptr) return {};
   const int length = GetWindowTextLengthW(hwnd_);
   std::wstring out(static_cast<std::size_t>(length) + 1, L'\0');
   GetWindowTextW(hwnd_, out.data(), length + 1);
   out.resize(static_cast<std::size_t>(length));
-  return out;
+  return wide_to_utf8(out);
 }
 
 void WindowImpl::set_size(int width, int height) {
@@ -592,6 +525,11 @@ void WindowImpl::set_theme(Theme theme) {
 
 Theme WindowImpl::theme() const { return theme_; }
 
+void WindowImpl::set_background_color(const std::string& color) {
+  (void)color;
+  // The WebView2 controller owns the client area background.
+}
+
 void WindowImpl::apply_theme() {
   if (hwnd_ == nullptr) return;
   BOOL dark = FALSE;
@@ -629,6 +567,26 @@ void WindowImpl::start_dragging() {
   if (hwnd_ == nullptr) return;
   ReleaseCapture();
   SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+}
+
+void WindowImpl::set_size_limits(int min_width, int min_height, int max_width, int max_height) {
+  if (hwnd_ == nullptr) return;
+  DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+  DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
+  auto to_frame = [&](int width, int height, POINT& out) {
+    RECT rect{0, 0, width, height};
+    AdjustWindowRectExForDpi(&rect, style, FALSE, ex_style, dpi_);
+    out.x = rect.right - rect.left;
+    out.y = rect.bottom - rect.top;
+  };
+  if (min_width > 0 || min_height > 0) {
+    to_frame(min_width, min_height, min_tracking_size_);
+    min_tracking_set_ = true;
+  }
+  if (max_width > 0 || max_height > 0) {
+    to_frame(max_width, max_height, max_tracking_size_);
+    max_tracking_set_ = true;
+  }
 }
 
 void WindowImpl::on_dpi_changed(UINT dpi) {
@@ -690,12 +648,8 @@ LRESULT WindowImpl::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-      if (min_tracking_set_) {
-        info->ptMinTrackSize = min_tracking_size_;
-      }
-      if (max_tracking_set_) {
-        info->ptMaxTrackSize = max_tracking_size_;
-      }
+      if (min_tracking_set_) info->ptMinTrackSize = min_tracking_size_;
+      if (max_tracking_set_) info->ptMaxTrackSize = max_tracking_size_;
       return 0;
     }
     case WM_ACTIVATE: {
@@ -707,10 +661,7 @@ LRESULT WindowImpl::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     }
-    case WM_CLOSE: {
-      request_close();
-      return 0;
-    }
+    case WM_CLOSE: request_close(); return 0;
     case WM_DESTROY: {
       webview_ = nullptr;
       if (owner_ != nullptr) {
@@ -722,10 +673,6 @@ LRESULT WindowImpl::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_APP + 0x42: {
-      set_webview_bounds();
-      return 0;
-    }
     default: break;
   }
   return DefWindowProcW(hwnd_, message, wparam, lparam);
@@ -760,8 +707,9 @@ class WebViewHost::Impl {
         });
     const std::wstring wide = utf8_to_wide(js);
     const HRESULT hr = webview_->ExecuteScript(wide.c_str(), handler.Get());
-    logger()->debug("ExecuteScript call hr=0x{:08x} len={}", static_cast<unsigned>(hr),
-                    wide.size());
+    if (FAILED(hr)) {
+      logger()->error("ExecuteScript failed: 0x{:08x}", static_cast<unsigned>(hr));
+    }
   }
 
   void post_json(const std::string& json) {
@@ -791,7 +739,14 @@ class WebViewHost::Impl {
   ComPtr<ICoreWebView2Environment> environment_;
   ComPtr<ICoreWebView2Controller> controller_;
   ComPtr<ICoreWebView2> webview_;
-  ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> devtools_receiver_;
+
+  HWND parent_ = nullptr;
+  bool ready_ = false;
+  EventRegistrationToken token_message_{};
+  EventRegistrationToken token_navigation_starting_{};
+  EventRegistrationToken token_navigation_completed_{};
+  EventRegistrationToken token_web_resource_{};
+  EventRegistrationToken token_new_window_{};
 
  private:
   bool handle_web_resource(ICoreWebView2WebResourceRequestedEventArgs* args);
@@ -799,15 +754,6 @@ class WebViewHost::Impl {
 
   WebViewHost* owner_;
   WebviewCore* core_;
-  HWND parent_ = nullptr;
-
- public:
-  bool ready_ = false;
-  EventRegistrationToken token_message_{};
-  EventRegistrationToken token_navigation_starting_{};
-  EventRegistrationToken token_navigation_completed_{};
-  EventRegistrationToken token_web_resource_{};
-  EventRegistrationToken token_new_window_{};
 };
 
 Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& options) {
@@ -822,7 +768,6 @@ Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& option
     std::lock_guard<std::mutex> lock(environment_mutex);
     if (environment == nullptr) {
       auto done = std::make_shared<std::atomic<bool>>(false);
-      HRESULT create_result = S_OK;
       auto handler = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [&](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
             environment_result = result;
@@ -832,10 +777,16 @@ Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& option
             done->store(true);
             return result;
           });
-      const std::wstring user_data =
-          options.user_data_directory.empty() ? L"" : options.user_data_directory;
-      create_result = CreateCoreWebView2EnvironmentWithOptions(
-          nullptr, user_data.empty() ? nullptr : user_data.c_str(), nullptr, handler.Get());
+
+      std::wstring user_data;
+      if (!options.data_directory.empty()) {
+        user_data = utf8_to_wide(options.data_directory);
+      } else {
+        user_data = default_user_data_directory(options.app_identifier);
+      }
+
+      HRESULT create_result = CreateCoreWebView2EnvironmentWithOptions(nullptr, user_data.c_str(),
+                                                                       nullptr, handler.Get());
       if (FAILED(create_result)) {
         return unexpected(Error::webview("WebView2 runtime is not installed (error " +
                                          std::to_string(create_result) + ")"));
@@ -897,8 +848,6 @@ Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& option
       settings3->put_AreBrowserAcceleratorKeysEnabled(TRUE);
     }
   }
-
-  attach_handlers();
   if (!options.user_agent.empty()) {
     ComPtr<ICoreWebView2Settings2> settings2;
     if (SUCCEEDED(settings.As(&settings2)) && settings2 != nullptr) {
@@ -908,6 +857,8 @@ Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& option
   if (options.zoom_factor != 1.0) {
     controller_->put_ZoomFactor(options.zoom_factor);
   }
+
+  attach_handlers();
 
   RECT client{};
   GetClientRect(parent_, &client);
@@ -923,8 +874,7 @@ void WebViewHost::Impl::attach_handlers() {
           [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
             LPWSTR message = nullptr;
             const HRESULT as_string = args->TryGetWebMessageAsString(&message);
-            logger()->debug("WebMessageReceived: string hr=0x{:08x}",
-                            static_cast<unsigned>(as_string));
+            logger()->debug("WebMessageReceived: hr=0x{:08x}", static_cast<unsigned>(as_string));
             if (SUCCEEDED(as_string) && message != nullptr) {
               if (core_ != nullptr && core_->app != nullptr) {
                 core_->app->handle_ipc_message(core_->shared_from_this(), wide_to_utf8(message));
@@ -1029,7 +979,6 @@ bool WebViewHost::Impl::handle_web_resource(ICoreWebView2WebResourceRequestedEve
 
   const auto scheme_end = uri.find("://");
   if (scheme_end == std::string::npos) return false;
-  const std::string scheme = uri.substr(0, scheme_end);
   const std::string rest = uri.substr(scheme_end + 3);
   const auto path_start = rest.find('/');
   const std::string host = path_start == std::string::npos ? rest : rest.substr(0, path_start);
@@ -1045,9 +994,9 @@ bool WebViewHost::Impl::handle_web_resource(ICoreWebView2WebResourceRequestedEve
   std::string extra_headers;
 
   if (host == "tauri.localhost" && core_ != nullptr && core_->app != nullptr) {
-    std::string rel = path;
-    if (!rel.empty() && rel.front() == '/') rel.erase(0, 1);
-    if (auto asset = core_->app->assets.get(rel)) {
+    std::string relative = path;
+    if (!relative.empty() && relative.front() == '/') relative.erase(0, 1);
+    if (auto asset = core_->app->assets.get(relative)) {
       status = 200;
       mime = std::string(asset->mime);
       body = std::string(asset->bytes);
@@ -1086,7 +1035,6 @@ bool WebViewHost::Impl::handle_web_resource(ICoreWebView2WebResourceRequestedEve
     }
   }
 
-  // Build an IStream over the response body.
   IStream* stream =
       SHCreateMemStream(reinterpret_cast<const BYTE*>(body.data()), static_cast<UINT>(body.size()));
   const std::string headers = "Content-Type: " + mime +
@@ -1119,9 +1067,11 @@ WebViewHost::WebViewHost(WebviewCore* owner) : owner_(owner), impl_(new Impl(thi
 
 WebViewHost::~WebViewHost() = default;
 
-Result<void> WebViewHost::create(HWND parent, const WindowOptions&, const WebViewOptions& options) {
-  parent_ = parent;
-  auto result = impl_->create(parent, options);
+Result<void> WebViewHost::create(WindowImpl* parent, const WebViewOptions& options) {
+  if (parent == nullptr || !parent->is_valid()) {
+    return unexpected(Error::window("cannot create a webview without a window"));
+  }
+  auto result = impl_->create(static_cast<HWND>(parent->native_handle()), options);
   if (result) ready_ = true;
   return result;
 }
@@ -1174,7 +1124,7 @@ void WebViewHost::open_devtools() {
 void WebViewHost::close_devtools() {
   // WebView2 does not expose a programmatic DevTools close; focusing the
   // page dismisses the docked window.
-  if (parent_ != nullptr) SetFocus(parent_);
+  if (impl_->parent_ != nullptr) SetFocus(impl_->parent_);
 }
 
 void WebViewHost::set_zoom(double factor) {
@@ -1188,9 +1138,7 @@ double WebViewHost::zoom() const {
 }
 
 void WebViewHost::print() {
-  if (impl_->webview_ != nullptr) {
-    impl_->webview_->ExecuteScript(L"window.print()", nullptr);
-  }
+  if (impl_->webview_ != nullptr) impl_->webview_->ExecuteScript(L"window.print()", nullptr);
 }
 
 void WebViewHost::clear_browsing_data() {

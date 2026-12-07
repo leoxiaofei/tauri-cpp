@@ -20,18 +20,24 @@
 │   json  config  event  ipc  command  manager  app           │
 │   assets  path  async  window  webview  webview_window      │
 ├────────────────────────────────────────────────────────────┤
-│ 平台运行时 src/runtime/win32/runtime.cpp                    │
-│   EventLoop (消息泵 + 主线程任务队列)                        │
-│   WindowImpl (Win32 窗口、DPI、主题)                         │
-│   WebViewHost (WebView2 controller、资源拦截、IPC)           │
+│ 平台运行时 src/runtime/<platform>/                          │
+│   win32/   EventLoop (消息泵) + WindowImpl (HWND) +         │
+│            WebViewHost (WebView2)                          │
+│   macos/   EventLoop (NSApp) + WindowImpl (NSWindow) +      │
+│            WebViewHost (WKWebView, Objective-C++)           │
+│   linux/   EventLoop (gtk_main) + WindowImpl (GtkWindow) +  │
+│            WebViewHost (WebKitGTK)                         │
 ├────────────────────────────────────────────────────────────┤
-│ 第三方      yyjson / spdlog / asio / tl::expected / WebView2 │
+│ 第三方      yyjson / spdlog / asio / tl::expected /         │
+│             WebView2 (Win) / Cocoa+WebKit (mac) /           │
+│             GTK3+WebKitGTK (Linux)                          │
 └────────────────────────────────────────────────────────────┘
 ```
 
-依赖方向严格单向：`include` 不依赖 `src`，`core` 只通过 `runtime.hpp` 中声明的少量
-平台接口与 Win32 交互。未来接 macOS/Linux 时，新增 `src/runtime/<platform>/` 并让
-`AppCore` 选择实现即可。
+依赖方向严格单向：`include` 不依赖 `src`，`core` 只通过
+`src/runtime/<platform>/runtime.hpp` 中声明的少量平台接口与原生 API 交互。
+三个后端共享 `src/runtime/runtime_common.hpp`（窗口/WebView 选项、可执行文件路径、
+重启进程、资源协议 origin），核心层代码不包含任何平台头文件。
 
 ---
 
@@ -39,21 +45,27 @@
 
 | 线程 | 职责 |
 | --- | --- |
-| **主线程（UI 线程）** | 创建窗口与 WebView2、派发 IPC 命令（同步命令）、执行 `ExecuteScript`、投递事件与响应 |
+| **主线程（UI 线程）** | 创建窗口与 WebView、派发 IPC 命令（同步命令）、执行脚本、投递事件与响应 |
 | **asio 线程池** | `TAURI_ASYNC_COMMAND` 的命令体、`async_runtime::spawn` 的任务 |
-| **WebView2 渲染/浏览器进程** | 页面渲染、JS 执行；通过 `postMessage` 与宿主通信 |
+| **WebView 渲染/浏览器进程** | 页面渲染、JS 执行；通过平台消息通道与宿主通信 |
+
+三个平台的主线程任务队列：
+
+| 平台 | 事件循环 | 延迟任务 | 退出 |
+| --- | --- | --- | --- |
+| Windows | `GetMessage`/`DispatchMessage` | `PostMessage(WM_APP)` 到消息窗口 | `PostQuitMessage` |
+| macOS | `[NSApp run]` | `dispatch_async(dispatch_get_main_queue())` | `[NSApp stop:]` + 唤醒事件 |
+| Linux | `gtk_main()` | `g_idle_add` | `gtk_main_quit()` |
 
 关键约束与做法：
 
-1. **WebView2 不允许在其事件回调中重入**（如在 `WebMessageReceived` 里同步
-   `ExecuteScript`）。因此所有需要在主线程执行的动作——包括命令响应、`eval`、
-   `emit` 投递——都进入 `EventLoop::post` 的延迟队列，由 `WM_APP` 消息在下一轮
-   消息泵中执行。
+1. **WebView 不允许在其事件回调中重入**（如在 `WebMessageReceived` /
+   `didReceiveScriptMessage` 里同步执行脚本）。因此所有需要在主线程执行的动作——
+   包括命令响应、`eval`、`emit` 投递——都进入事件循环的延迟队列，在下一轮循环执行。
 2. 异步命令先在主线程**解码参数**（`State<T>` 等注入参数与平台对象绑定），再在线程池
    执行命令体，最后把响应通过 `async_runtime::run_on_main_thread` 投回主线程。
    因此异步命令的参数必须是可拷贝的，文档建议用 `std::string` 而非 `std::string_view`。
-3. `StateManager` 使用 `std::shared_mutex`；`Listeners`、窗口表同样加锁，
-   跨线程读取安全。
+3. `StateManager` 使用 `std::shared_mutex`；`Listeners`、窗口表同样加锁，跨线程读取安全。
 4. 事件回调在**触发线程**上执行：主线程 `emit` 就同步回调 C++ 监听器；线程池里
    `emit` 则在线程池线程回调。需要操作 UI 时使用 `app.run_on_main_thread(...)`。
 
@@ -92,14 +104,19 @@ Context ──config/assets──► Builder ──build()──► AppCore (sha
 
 ### 4.1 传输
 
-- **JS → C++**：`window.chrome.webview.postMessage(JSON.stringify(envelope))`。
-  WebView2 以字符串形式交给宿主，`TryGetWebMessageAsString` 取回后交给
-  `AppCore::handle_ipc_message`。
-- **C++ → JS**：`ICoreWebView2::PostWebMessageAsJson(json)`。页面在 `core.js`
-  中注册 `message` 监听器，按 `type` 分发到回调或事件监听器。
+- **JS → C++**：`postMessage(JSON.stringify(envelope))`，每个平台由 `core.js` 自动选择通道：
+  - WebView2：`window.chrome.webview.postMessage` → `WebMessageReceived`；
+  - WKWebView：`window.webkit.messageHandlers.tauri.postMessage` → `WKScriptMessageHandler`；
+  - WebKitGTK：同名通道 → `script-message-received::tauri`。
+  宿主收到 JSON 后交给 `AppCore::handle_ipc_message`。
+- **C++ → JS**：
+  - Windows：`ICoreWebView2::PostWebMessageAsJson`，页面监听 `message` 事件；
+  - macOS/Linux：执行 `window.__TAURI_INTERNALS__.receiveJson(<字符串字面量>)`，
+    由 `core.js` 解析并分发。
 
-不采用 `ExecuteScript("__TAURI_INTERNALS__.runCallback(...)")` 的原因：
-`PostWebMessageAsJson` 不需要编译 JS，串行化路径更短，且避免了字符串拼接与转义。
+Windows 不走 `eval` 的原因：`PostWebMessageAsJson` 不需要编译 JS，串行化路径更短；
+macOS/Linux 的 WebView 没有等价的“宿主直接投递 JSON”API，因此采用与 Tauri 相同的
+`eval` 回退路径，但只传一条紧凑的 JSON 字符串，没有字符串拼接与转义开销。
 
 ### 4.2 报文
 
@@ -142,17 +159,27 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
 
 ## 5. 资源协议
 
-`https://tauri.localhost/<path>` 的请求由 WebView2 的 `WebResourceRequested`
-事件拦截：
+三个平台都把应用资源映射到一个自定义 origin：
 
-1. `AddWebResourceRequestedFilter` 注册 `https://tauri.localhost/*`、
-   `http://tauri.localhost/*` 以及每个自定义协议 `https://<scheme>.localhost/*`；
-2. 解析 URI → 百分号解码 → 去掉查询串 → 归一化路径；
-3. 命中 `tauri.localhost` 时查 `AssetResolver`（内存表或目录）；
-4. 其它 host 去掉 `.localhost` 后查 `Builder::register_uri_scheme_protocol` 注册的表；
-5. 用 `SHCreateMemStream` + `CreateWebResourceResponse` 构造响应，附
-   `Content-Type`、`Access-Control-Allow-Origin: *`、`Cache-Control: no-cache`；
-6. 找不到返回 404，自定义协议抛异常返回 500。
+| 平台 | origin | 实现 |
+| --- | --- | --- |
+| Windows | `https://tauri.localhost/` | `WebResourceRequested` + `AddWebResourceRequestedFilter` |
+| macOS | `tauri://localhost/` | `WKURLSchemeHandler` |
+| Linux | `tauri://localhost/` | `webkit_web_context_register_uri_scheme` |
+
+解析流程一致：
+
+1. 解析 URI → 百分号解码 → 去掉查询串 → 归一化路径（`/` → `/index.html`）；
+2. 命中 `tauri` origin 时查 `AssetResolver`（内存表或目录）；
+3. 其它 scheme 查 `Builder::register_uri_scheme_protocol` 注册的表；
+4. 构造响应：Content-Type 由扩展名推断，附 `Access-Control-Allow-Origin: *`；
+5. 找不到返回 404，自定义协议抛异常返回 500。
+
+平台差异：
+
+- Windows 的 `WebResourceRequested` 只能看到请求头，因此 IPC 不走自定义协议；
+- macOS 的 `WKURLSchemeHandler` 也是纯请求驱动，响应通过 `NSHTTPURLResponse` 返回；
+- Linux 的 `WebKitURISchemeRequest` 用 `webkit_uri_scheme_response_set_status` 设置状态码。
 
 `AssetResolver` 拒绝包含 `..` 的路径，目录模式只读普通文件。
 
@@ -160,7 +187,8 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
 
 `tools/asset_embed.cpp` + `cmake/EmbedAssets.cmake` 在构建期扫描前端目录，
 生成 `std::unordered_map<std::string, std::string>`（键为 `/` 分隔的相对路径）。
-示例默认开启内嵌，`HelloTauri.exe` 可以脱离工作目录从 `%TEMP%` 启动并正常加载页面。
+示例默认开启内嵌，`HelloTauri` 可以脱离工作目录启动并正常加载页面
+（三个平台均已用 `--self-test` 验证）。
 
 ---
 
@@ -224,3 +252,36 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
    `tauri::Codec<T>` 特化。
 4. **新平台**：实现 `EventLoop` / `WindowImpl` / `WebViewHost` 的等价物，
    核心层无需改动。
+
+---
+
+## 10. 平台后端
+
+三个后端实现同一组内部接口（`src/runtime/<platform>/runtime.hpp`，公共签名一致），
+核心层通过 `#include "runtime.hpp"` 由 CMake 的 include 路径选择具体实现。
+
+| 能力 | Windows (`runtime/win32`) | macOS (`runtime/macos`) | Linux (`runtime/linux`) |
+| --- | --- | --- | --- |
+| 事件循环 | `GetMessage` 泵 + 隐藏消息窗口 | `[NSApp run]` + main queue | `gtk_main` + `g_idle_add` |
+| 窗口 | `HWND`，DPI 感知 v2，DWM 深色标题栏 | `NSWindow`，`backingScaleFactor`，`NSAppearance` | `GtkWindow`，GTK scale factor，`GtkSettings` |
+| 事件 | `WndProc`（`WM_SIZE`/`WM_MOVE`/`WM_DPICHANGED`/`WM_CLOSE`/`WM_DESTROY`） | `NSWindowDelegate` | GTK 信号（`configure-event`/`delete-event`/`destroy`/`focus-*`） |
+| WebView | WebView2 controller（共享浏览器环境） | `WKWebView` + `WKUserContentController` | `WebKitWebView` + `WebKitUserContentManager` |
+| JS 初始化脚本 | `AddScriptToExecuteOnDocumentCreated` | `WKUserScript`（AtDocumentStart） | `WebKitUserScript`（AtDocumentStart） |
+| 资源协议 | `WebResourceRequested`（`https://tauri.localhost`） | `WKURLSchemeHandler`（`tauri`） | URI scheme（`tauri`） |
+| 缩放 | `put_ZoomFactor` | `pageZoom` | `webkit_web_view_set_zoom_level` |
+| DevTools | `OpenDevToolsWindow` | `inspectable`（macOS 13.3+） | `WebKitWebInspector` |
+| 可执行路径 | `GetModuleFileNameW` | `_NSGetExecutablePath` | `/proc/self/exe` |
+| 重启进程 | `CreateProcessW` | `posix_spawn` | `posix_spawn` |
+
+新增平台只需：
+
+1. 在 `src/runtime/<platform>/` 实现 `runtime.hpp` 的 `EventLoop`、`WindowImpl`、
+   `WebViewHost`（签名可参考另外两个后端）；
+2. 在 `runtime_common.hpp` 之外补充该平台的 `executable_path`、`restart_process`、
+   `default_asset_origin`；
+3. 在根 `CMakeLists.txt` / `src/CMakeLists.txt` 里加入平台分支与链接项；
+4. 实现 `src/core/path_<platform>.cpp`（参考 `path_win32.cpp` / `path_posix.cpp`）；
+5. 在 `js/core.js` 中补充该 WebView 引擎的传输通道（当前支持 WebView2 与 WebKit 两类）。
+
+`assets.hpp` 的 `kDefaultAssetOrigin`、`path::PathResolver`、`AppHandle::restart`
+等公共行为已按平台抽象，应用代码无需 `#ifdef`。

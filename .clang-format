@@ -29,3 +29,20 @@ AllowShortCaseLabelsOnASingleLine: true
 # Keep the existing include grouping (standard library, third-party, project)
 # instead of letting clang-format re-categorise and merge the blocks.
 IncludeBlocks: Preserve
+---
+# Objective-C++ (macOS backend). Same conventions as the C++ section.
+Language: ObjC
+BasedOnStyle: Google
+
+Standard: c++17
+
+IndentWidth: 2
+ContinuationIndentWidth: 4
+TabWidth: 8
+UseTab: Never
+
+ColumnLimit: 100
+
+AllowShortCaseLabelsOnASingleLine: true
+
+IncludeBlocks: Preserve

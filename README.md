@@ -6,17 +6,23 @@
 
 > 用 C++17 把 [Tauri](https://github.com/tauri-apps/tauri) 的应用框架重新实现了一遍：
 > 同样的 `Builder` / `AppHandle` / `WebviewWindow` / `Command` / `Event` 心智模型，
-> 底层换成 Win32 + Microsoft Edge WebView2，工程用 CMake 管理。
+> 底层换成 **Windows (Win32 + WebView2)**、**macOS (AppKit + WKWebView)**、
+> **Linux (GTK3 + WebKitGTK)**，工程用 CMake 管理。
 
-`tauri-cpp` 是一个**桌面应用框架**：C++ 写业务逻辑与命令，前端仍然用 HTML/CSS/JavaScript。
+`tauri-cpp` 是一个**跨平台桌面应用框架**：C++ 写业务逻辑与命令，前端仍然用 HTML/CSS/JavaScript。
 它复刻了 Rust 版 Tauri 的核心 API 形状（`tauri::Builder`、`tauri::AppHandle`、
-`tauri::WebviewWindow`、`#[tauri::command]`、`emit/listen`、`tauri.conf.json`），
+`tauri::WebviewWindow`、`TAURI_COMMAND`、`emit/listen`、`tauri.conf.json`），
 并保持了与 Tauri 一致的「前端 → IPC → 命令 → 响应」调用链路。
 
-- **平台**：Windows 10/11 x64（Win32 + WebView2）
-- **标准**：C++17
-- **构建**：CMake ≥ 3.20 + Ninja + MSVC 2022/2026
-- **依赖**：5 个 git submodule（yyjson / spdlog / asio / doctest / tl::expected）+ 官方 WebView2 SDK
+| 平台 | 窗口 | WebView | IPC 传输 |
+| --- | --- | --- | --- |
+| Windows 10/11 x64 | Win32 | Microsoft Edge WebView2 | `chrome.webview.postMessage` ↔ `PostWebMessageAsJson` |
+| macOS 11+ (arm64/x86_64) | AppKit `NSWindow` | `WKWebView` | `webkit.messageHandlers.tauri` ↔ `evaluateJavaScript(receiveJson)` |
+| Linux (X11/Wayland) | GTK3 `GtkWindow` | WebKitGTK 4.1 | `webkit.messageHandlers.tauri` ↔ `evaluateJavaScript(receiveJson)` |
+
+- **标准**：C++17（macOS 后端为 Objective-C++）
+- **构建**：CMake ≥ 3.20；Windows: MSVC + Ninja；macOS: Xcode CLT + Ninja；Linux: GCC/Clang + GTK3/WebKitGTK
+- **依赖**：5 个 git submodule（yyjson / spdlog / asio / doctest / tl::expected）+ 平台 WebView SDK
 - **许可**：MIT OR Apache-2.0
 
 ---
@@ -44,20 +50,20 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
+| 三平台运行时 | ✅ | Win32 + WebView2 / AppKit + WKWebView / GTK3 + WebKitGTK 4.1，核心层完全共享 |
 | `tauri::Builder` 应用构建 | ✅ | `invoke_handler` / `setup` / `manage` / `plugin` / `on_window_event` / `on_page_load` / 自定义协议 |
 | 命令系统 | ✅ | `TAURI_COMMAND`、`TAURI_ASYNC_COMMAND`、`TAURI_COMMAND_NO_ARGS`；参数按名字从 JSON 反序列化 |
 | 参数注入 | ✅ | `tauri::State<T>`、`tauri::AppHandle`、`tauri::WebviewWindow`、`tauri::Request` 自动注入 |
 | 托管状态 | ✅ | 类型索引 + `shared_mutex`，异步命令可安全访问 |
-| 事件系统 | ✅ | `emit` / `emit_to` / `listen` / `once` / `unlisten`，C++ 与 JS 双向，目标过滤（`Any`/`App`/`Window`/`Webview`/`AnyLabel`） |
+| 事件系统 | ✅ | `emit` / `emit_to` / `listen` / `once` / `unlisten`，C++ 与 JS 双向，目标过滤 |
 | 窗口管理 | ✅ | 创建/关闭、尺寸/位置、置顶、全屏、最大化/最小化、装饰、主题、DPI、居中、拖拽 |
-| 多窗口 | ✅ | 每个窗口独立 WebView2 controller，共享一个 WebView2 环境 |
-| WebView2 IPC | ✅ | `window.chrome.webview.postMessage`（JS→C++）+ `PostWebMessageAsJson`（C++→JS），不经过 `eval` 字符串拼接 |
-| 资源协议 | ✅ | `https://tauri.localhost/` 拦截 `WebResourceRequested`，从内存表或目录读取，MIME 自动推断 |
-| 自定义协议 | ✅ | `Builder::register_uri_scheme_protocol`，映射到 `https://<scheme>.localhost/` |
+| 多窗口 | ✅ | 每窗口独立 WebView 实例；Windows 共享一个 WebView2 环境 |
+| 资源协议 | ✅ | Windows `https://tauri.localhost/`（WebResourceRequested）；macOS/Linux `tauri://localhost/`（WKURLSchemeHandler / WebKit URI scheme） |
+| 自定义协议 | ✅ | `Builder::register_uri_scheme_protocol`：Windows `https://<scheme>.localhost/`，macOS/Linux `<scheme>://localhost/` |
 | 前端初始化脚本 | ✅ | 文档创建前注入 `core.js` / `api.js` / 插件脚本 / 每个窗口的 label 元数据 |
 | 异步运行时 | ✅ | asio `thread_pool`，`TAURI_ASYNC_COMMAND` + `async_runtime::spawn` |
-| 路径 API | ✅ | `path::PathResolver`：AppData/AppConfig/AppLocalData/Desktop/Documents/Resource 等 |
-| 资源内嵌工具 | ✅ | `tauri_asset_embed`（CMake 工具）把前端目录嵌入为 C++ 源码 |
+| 路径 API | ✅ | Windows 已知文件夹；macOS `~/Library/*`；Linux XDG 目录 |
+| 资源内嵌工具 | ✅ | `tauri_asset_embed`（CMake 工具）把前端目录与配置嵌入为 C++ 源码 |
 | 菜单 / 托盘 / 更新器 / 打包 | ❌ | 见[已知限制](#已知限制) |
 
 ---
@@ -71,7 +77,7 @@
 │   ├─ tauri::Builder().invoke_handler(generate_handler<...>())          │
 │   │        .manage(Counter{})                                         │
 │   │        .setup(...).on_page_load(...)                              │
-│   └─ builder.run(context) ─────────────►  App::run()  ──► Win32 消息循环 │
+│   └─ builder.run(context) ─────────────►  App::run()  ──► 平台事件循环   │
 └───────────────────────────────────────────────────────────────────────┘
                                    │
         ┌──────────────────────────┼──────────────────────────┐
@@ -81,30 +87,30 @@
         │                          │                          │
         └───────────────► WebviewCore（每窗口一个）◄───────────┘
                                    │
-                    ┌──────────────┴──────────────┐
-                    ▼                             ▼
-              Win32 Window                 WebView2 Controller
-              (HWND / DPI / 主题)          (导航 / 脚本 / IPC / 资源拦截)
-                                                  │
-                                                  ▼
-                                         前端页面 (HTML/JS/CSS)
-                                   window.__TAURI_INTERNALS__ / __TAURI__
+        ┌──────────────────────────┼───────────────────────────────┐
+        ▼                          ▼                               ▼
+  Windows: WindowImpl      macOS: WindowImpl              Linux: WindowImpl
+  (HWND / DPI / 主题)      (NSWindow / AppKit)            (GtkWindow)
+        │                          │                               │
+        ▼                          ▼                               ▼
+  WebViewHost (WebView2)   WebViewHost (WKWebView)        WebViewHost (WebKitGTK)
 ```
 
-**一次 `invoke` 的完整链路**（默认路径，无 `eval`）：
+**一次 `invoke` 的完整链路**：
 
 1. 前端 `await window.__TAURI__.invoke('greet', { name: 'Tauri' })`；
-2. `core.js` 分配两个回调 id（成功/失败），把 `{cmd, callbackId, errorId, payload}` 序列化为字符串；
-3. `window.chrome.webview.postMessage(json)` → WebView2 `WebMessageReceived`；
+2. `core.js` 分配两个回调 id（成功/失败），把 `{cmd, callbackId, errorId, payload}` 序列化；
+3. 通过平台通道发送：WebView2 `postMessage`，WKWebView/WebKitGTK `webkit.messageHandlers.tauri.postMessage`；
 4. `AppCore::handle_ipc_message()` 用 yyjson 解析，构造 `CommandContext`；
 5. `CommandRegistry::invoke()` 命中 `CommandEntry`（`unordered_map<string_view>`，查找不分配内存）；
 6. 命令包装层按参数名解码 JSON，注入 `State<T>` / `AppHandle` / `WebviewWindow`；
 7. 返回值由 `JsonWriter` 直接序列化，拼成 `{"type":"response","id":..,"ok":true,"data":...}`；
-8. `PostWebMessageAsJson` 发回页面，`core.js` 调用 `runCallback(id, data)`，Promise resolve。
+8. Windows 用 `PostWebMessageAsJson`；macOS/Linux 执行
+   `window.__TAURI_INTERNALS__.receiveJson("<json>")`，`core.js` 调 `runCallback` 完成 Promise。
 
-所有主线程任务都进入 `EventLoop` 的延迟队列（`PostMessage` + `WM_APP`），
-**不会在 WebView2 事件回调里重入 `ExecuteScript`/`PostWebMessageAsJson`**，
-这是 WebView2 的硬性约束，也是早期调试中最容易踩的坑。
+所有主线程任务都进入 `EventLoop` 的延迟队列（Windows: `PostMessage` + `WM_APP`；
+macOS: `dispatch_async(main_queue)`；Linux: `g_idle_add`），
+**不会在 WebView 事件回调里重入脚本执行或消息投递**——这是三个 WebView 引擎共同的约束。
 
 更细的设计说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
@@ -114,10 +120,10 @@
 
 ```
 tauri-cpp/
-├─ CMakeLists.txt                 顶层工程
+├─ CMakeLists.txt                 顶层工程（按平台选择后端）
 ├─ cmake/
 │  ├─ TauriDependencies.cmake     submodule 依赖（yyjson/spdlog/asio/doctest/expected）
-│  ├─ WebView2.cmake              WebView2 SDK（NuGet 下载 + 缓存）
+│  ├─ WebView2.cmake              WebView2 SDK（NuGet 下载 + 缓存，仅 Windows）
 │  ├─ EmbedScripts.cmake          把 js/*.js 生成为 C++ raw string
 │  └─ EmbedAssets.cmake           把前端目录嵌入为 C++ 资源表
 ├─ include/tauri/                 公共头文件（应用开发者只需要 include 这一层）
@@ -127,15 +133,21 @@ tauri-cpp/
 │  ├─ config.hpp / state.hpp / plugin.hpp / assets.hpp / path.hpp / async.hpp / dpi.hpp
 │  └─ detail/                     预处理器与参数解码细节
 ├─ src/
-│  ├─ core/                       平台无关核心（JSON、命令、事件、IPC、配置、资产、路径）
-│  └─ runtime/win32/              Win32 事件循环、窗口、WebView2 宿主
-├─ js/                            core.js（IPC 桥）+ api.js（window/app/path API）
+│  ├─ core/                       平台无关核心（JSON、命令、事件、IPC、配置、资产）
+│  │  ├─ path_win32.cpp           Windows 已知文件夹
+│  │  └─ path_posix.cpp           macOS/Linux XDG & Library 目录
+│  └─ runtime/
+│     ├─ runtime_common.hpp       三平台共享的窗口/WebView 选项与平台工具声明
+│     ├─ win32/                   Win32 事件循环、窗口、WebView2 宿主
+│     ├─ macos/                   NSApplication/NSWindow + WKWebView（Objective-C++）
+│     └─ linux/                   GTK3 + WebKitGTK
+├─ js/                            core.js（IPC 桥，自动检测三种传输）+ api.js
 ├─ tools/asset_embed.cpp          前端资源内嵌工具
 ├─ examples/hello/                可运行的示例应用（含 --self-test 端到端测试）
 ├─ tests/                         doctest 单元测试
-├─ bench/                         C++ 基准 + Rust serde_json 基准（对照）
-├─ scripts/                       构建脚本、依赖引导脚本、参考源码抓取脚本
-└─ .github/workflows/             CI / 基准 / 代码格式工作流
+├─ bench/                         C++ 基准 + Rust serde_json 基准（Windows）
+├─ scripts/                       构建脚本（build.ps1 / build.sh）、依赖引导、参考源码抓取
+└─ .github/workflows/             CI（三平台）/ 基准 / 代码格式工作流
 ```
 
 ---
@@ -144,33 +156,48 @@ tauri-cpp/
 
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
-| Windows | 10 1809+ / 11 | 需要 WebView2 Runtime（Win11 自带，Win10 由 Edge 更新安装） |
-| MSVC | VS 2022 或更新（v143+） | 需要「使用 C++ 的桌面开发」工作负载 |
-| CMake | ≥ 3.20 | VS 自带或独立安装均可 |
-| Ninja | ≥ 1.10 | 可选，脚本默认使用；用 VS 生成器也可以 |
+| **Windows** | 10 1809+ / 11 x64 | MSVC 2022+（v143），WebView2 Runtime（Win11 自带） |
+| **macOS** | 11+ | Xcode Command Line Tools（clang + SDK），WKWebView 系统自带 |
+| **Linux** | 发行版较新即可 | GCC 11+/Clang 14+，`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`pkg-config` |
+| CMake | ≥ 3.20 | |
+| Ninja | ≥ 1.10 | 可选，脚本优先使用；也可用 Make/VS 生成器 |
 | Git | 任意 | 需要初始化 submodule |
-| WebView2 SDK | 1.0.3351.48 | CMake 自动从 NuGet 下载，可用 `-DTAURI_WEBVIEW2_SDK_DIR=` 指向离线解压目录 |
+| WebView2 SDK | 1.0.3351.48 | 仅 Windows，CMake 自动从 NuGet 下载，可用 `-DTAURI_WEBVIEW2_SDK_DIR=` 指向离线目录 |
 | Rust（仅基准对照） | 1.66+ | `bench/rust_baseline` 需要；不构建基准可不装 |
+
+Linux 依赖安装（Debian/Ubuntu）：
+
+```bash
+sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+     libgtk-3-dev libwebkit2gtk-4.1-dev
+# 无桌面的机器上跑 GUI 测试还需要： xvfb
+```
 
 ---
 
 ## 构建
 
+### Windows
+
 ```powershell
-# 1) 拉取依赖（5 个 submodule，固定到 release tag）
 git submodule update --init --recursive
-
-# 2) 一键构建（脚本会导入 vcvars64 环境，再调用 CMake + Ninja）
 pwsh -File scripts/build.ps1 -BuildType Release -RunTests
-
-# 3) 运行示例
 .\build\examples\hello\HelloTauri.exe
 ```
 
-手工构建（在 “x64 Native Tools Command Prompt” 中）：
+### macOS / Linux
 
-```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+```bash
+git submodule update --init --recursive
+./scripts/build.sh Release          # 构建 + ctest
+./scripts/build.sh Debug --gui      # 额外跑真实 WebView 的端到端自测
+                                    # Linux 会自动套 xvfb-run
+```
+
+手工构建（任意平台）：
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DTAURI_BUILD_TESTS=ON -DTAURI_BUILD_EXAMPLES=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
@@ -182,12 +209,12 @@ ctest --test-dir build --output-on-failure
 | --- | --- | --- |
 | `TAURI_BUILD_TESTS` | ON | 构建 `tauri_tests` |
 | `TAURI_BUILD_EXAMPLES` | ON | 构建 `HelloTauri` |
-| `TAURI_BUILD_BENCHMARKS` | OFF | 构建 `tauri_bench` |
-| `TAURI_ENABLE_GUI_TESTS` | OFF | 把 `HelloTauri --self-test` 注册进 CTest（需要桌面会话） |
-| `TAURI_WARNINGS_AS_ERRORS` | OFF | `/WX` |
-| `TAURI_WEBVIEW2_SDK_DIR` | 空 | 离线 SDK 目录（包含 `build/native/include`） |
+| `TAURI_BUILD_BENCHMARKS` | OFF | 构建 `tauri_bench`（目前仅 Windows） |
+| `TAURI_ENABLE_GUI_TESTS` | OFF | 把 `HelloTauri --self-test` 注册进 CTest（需要显示环境） |
+| `TAURI_WARNINGS_AS_ERRORS` | OFF | MSVC `/WX` / GCC `-Werror` |
+| `TAURI_WEBVIEW2_SDK_DIR` | 空 | Windows 离线 SDK 目录（包含 `build/native/include`） |
 
-> 首次 configure 会从 nuget.org 下载约 8.5 MB 的 WebView2 SDK，之后走
+> 首次 Windows configure 会从 nuget.org 下载约 8.5 MB 的 WebView2 SDK，之后走
 > `build/_deps/webview2` 缓存。CI 中该目录被 `actions/cache` 缓存。
 
 ---
@@ -262,7 +289,7 @@ int main() {
 
 `Context::from_config_file` 会按 `build.frontendDist`（相对配置文件）加载前端目录；
 也可以用 `Context::from_json(json).set_assets_directory(dir)` 或
-`AssetResolver::from_table(&embedded_assets)` 走内存资源。
+`AssetResolver::from_table(&embedded_assets)` 走内存资源（示例默认内嵌，产物单文件可分发）。
 
 ---
 
@@ -272,9 +299,11 @@ int main() {
 
 | 全局对象 | 内容 |
 | --- | --- |
-| `window.__TAURI_INTERNALS__` | `invoke`、`transformCallback`、`unregisterCallback`、`runCallback`、`metadata.currentWindow.label` |
+| `window.__TAURI_INTERNALS__` | `invoke`、`transformCallback`、`unregisterCallback`、`runCallback`、`receive`、`receiveJson`、`metadata.currentWindow.label` |
 | `window.__TAURI__` | `invoke`、`listen`、`once`、`emit`、`emitTo`、`app`、`path`、`window`、`webview` |
-| `window.chrome.webview` | WebView2 原生通道（框架内部使用） |
+
+`core.js` 自动检测宿主通道：`window.chrome.webview`（WebView2）或
+`window.webkit.messageHandlers.tauri`（WKWebView / WebKitGTK）。
 
 ### 窗口 API
 
@@ -303,6 +332,10 @@ await win.emit('event', {});   await win.listen('event', cb);
 | C++ → JS 失败 | `{"type":"response","id":2,"ok":false,"data":<错误 JSON>}` |
 | C++ → JS 事件 | `{"type":"event","event":"...","payload":<JSON>,"ids":[listener ids]}` |
 
+Windows 通过 `PostWebMessageAsJson` 投递；macOS/Linux 通过执行
+`window.__TAURI_INTERNALS__.receiveJson(<字符串字面量>)` 投递（与 Tauri 的
+`eval` 回退路径同构）。
+
 内置命令命名与 Tauri v2 对齐：`plugin:event|listen`、`plugin:window|set_title`、
 `plugin:webview|eval`、`plugin:app|version`、`plugin:path|resolve` 等。
 
@@ -330,6 +363,7 @@ await win.emit('event', {});   await win.listen('event', cb);
 | `Result<T, tauri::Error>` | `tauri::Result<T>`（`tl::expected`） | 命令内部也可直接 `throw tauri::Error` |
 | `serde_json::Value` | `tauri::Json` / `tauri::JsonRef` | 零拷贝只读视图 |
 | `#[derive(Serialize, Deserialize)]` | `TAURI_JSON_CODEC(Type, (json_key, member), ...)` | 字段名映射 |
+| `WebviewUrl::App` 的 origin | Win: `https://tauri.localhost/`；mac/Linux: `tauri://localhost/` | 与 Tauri 平台约定一致 |
 
 ---
 
@@ -348,18 +382,19 @@ rustc 1.100.0 Release / serde_json 1.0.157。
 | `json_encode`：构造并序列化响应对象 | 1,000,000 | 304.4 ns/op | **237.8 ns/op** | **1.28×** |
 | `command_dispatch`：解析 IPC 报文 + 参数解码 + 调用命令 + 序列化响应 | 500,000 | 1080.3 ns/op | **523.7 ns/op** | **2.06×** |
 
-复现：
+复现（Windows）：
 
 ```powershell
-# C++
 pwsh -File scripts/build.ps1 -BuildType Release -BuildDir build-rel `
      -ExtraArgs -DTAURI_BUILD_BENCHMARKS=ON
 .\build-rel\bench\tauri_bench.exe --out=bench-results/tauri_bench.json
 
-# Rust
 cd bench\rust_baseline
 cargo run --release
 ```
+
+核心层（JSON/IPC/事件/命令）是三平台共享的，因此上面的数字同样适用于
+macOS/Linux 后端（基准程序本身目前只在 Windows 构建）。
 
 设计上为性能做的取舍：
 
@@ -368,9 +403,7 @@ cargo run --release
 - **无中间的 serde `Value`**：命令参数直接按名字从解析树解码到目标类型。
 - **命令表用 `unordered_map<string_view, fn>`**：命令名是编译期字面量，查找零分配。
 - **响应用 `JsonWriter` 直接写**：没有“先建 DOM 再序列化”的两遍开销；`RawJson` 可整段透传。
-- **事件批量投递**：同一次 `emit` 按窗口聚合 listener id，只发一条 `postMessage`。
-- **主线程任务队列**：避免每条 IPC 都 `eval` 字符串（Tauri v1 的响应路径），
-  C++→JS 统一走 `PostWebMessageAsJson`。
+- **事件批量投递**：同一次 `emit` 按窗口聚合 listener id，只发一条消息。
 
 > 说明：两组基准都是「单机单次」数据，Rust 侧使用 `serde_json::Value` 的常规用法
 > （未手写 `Deserialize`），C++ 侧走的是框架真实的注册表分发路径。
@@ -381,33 +414,39 @@ cargo run --release
 
 ## 测试
 
-```powershell
-# 单元测试（27 个用例 / 158 条断言，无需 GUI）
-pwsh -File scripts/build.ps1 -BuildType Debug -RunTests
-
-# 端到端测试：真实创建 WebView2 窗口，前端调用 8 个命令/事件后退出
-.\build\examples\hello\HelloTauri.exe --self-test
-
-# 或注册进 CTest
-pwsh -File scripts/build.ps1 -BuildType Debug `
-     -ExtraArgs -DTAURI_ENABLE_GUI_TESTS=ON -RunTests
+```bash
+# 单元测试（27 个用例；Windows 158 条断言，macOS/Linux 159 条）
+ctest --test-dir build --output-on-failure
+# 或直接运行
+./build/tests/tauri_tests
 ```
 
-| 测试文件 | 覆盖内容 |
-| --- | --- |
-| `tests/test_json.cpp` | 解析/序列化、转义、数组/对象、`Codec`、`TAURI_JSON_CODEC`、错误路径 |
-| `tests/test_core.cpp` | 配置解析、状态管理、事件目标/`once`、命令分发（同步/异步/注入/错误） |
-| `tests/test_assets.cpp` | MIME、百分号解码、内存资源表、目录资源、路径穿越防护 |
-| `tests/test_path.cpp` | App 目录、系统目录、相对路径解析、非法目录 |
-| `examples/hello --self-test` | WebView2 创建、资源协议、IPC、命令、状态、事件、窗口 API 全链路 |
+真实 WebView 端到端测试（创建窗口、加载内嵌页面、8 步命令/事件/窗口调用后退出）：
 
-`--self-test` 的输出形如：
+```bash
+# Linux（无桌面环境）
+xvfb-run -a ./build/examples/hello/HelloTauri --self-test
+# macOS / Windows
+./build/examples/hello/HelloTauri --self-test
+```
+
+也可把 GUI 测试注册进 CTest：`-DTAURI_ENABLE_GUI_TESTS=ON`（Linux 下会自动套 `xvfb-run`）。
+
+| 测试 | 覆盖内容 | Windows | macOS | Linux |
+| --- | --- | --- | --- | --- |
+| `test_json` | 解析/序列化、转义、数组/对象、`Codec`、`TAURI_JSON_CODEC`、错误路径 | ✅ | ✅ | ✅ |
+| `test_core` | 配置解析、状态、事件目标/`once`、命令分发（同步/异步/注入/错误） | ✅ | ✅ | ✅ |
+| `test_assets` | MIME、百分号解码、内存资源表、目录资源、路径穿越防护 | ✅ | ✅ | ✅ |
+| `test_path` | App 目录、系统目录、相对路径解析、非法目录 | ✅ | ✅ | ✅ |
+| `hello --self-test` | 窗口创建、资源协议、IPC、命令、状态、事件、窗口 API 全链路 | ✅ | ✅ | ✅ (xvfb) |
+
+实测输出（三平台一致）：
 
 ```
 [self-test] greet -> Hello, Tauri! (from C++17)
 [self-test] add_numbers -> 42
 [self-test] state counter -> 0 then 1
-[self-test] window -> {"label":"main","scaleFactor":1,"title":"Hello, Tauri C++","visible":true}
+[self-test] window -> {"label":"main","title":"Hello, Tauri C++","scaleFactor":1,"visible":true}
 [self-test] app -> HelloTauri 0.1.0
 [self-test] async command -> 81
 [self-test] event round trip -> {"from":"webview"}
@@ -418,7 +457,7 @@ pwsh -File scripts/build.ps1 -BuildType Debug `
 
 ## 第三方依赖
 
-全部通过 **git submodule** 固定到 release tag（`.gitmodules`）：
+被链接进产物的库全部通过 **git submodule** 固定到 release tag（`.gitmodules`）：
 
 | 库 | 版本 | 许可 | 用途 |
 | --- | --- | --- | --- |
@@ -427,7 +466,14 @@ pwsh -File scripts/build.ps1 -BuildType Debug `
 | [asio](https://github.com/chriskohlhoff/asio) | 1.39.0 | BSL-1.0 | 异步线程池、主线程投递 |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | 单元测试 |
 | [tl::expected](https://github.com/TartanLlama/expected) | 1.3.1 | CC0-1.0 | `tauri::Result<T>`（C++17 无 `std::expected`） |
-| [Microsoft.Web.WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2) | 1.0.3351.48 | Microsoft 许可 | WebView2 SDK（非 git 仓库，由 CMake 从 NuGet 拉取并缓存） |
+
+平台 SDK（不属于可链接的第三方库，无法用 git submodule 表达）：
+
+| 平台 | 依赖 | 获取方式 |
+| --- | --- | --- |
+| Windows | Microsoft.Web.WebView2 1.0.3351.48 | CMake 从 NuGet 下载并缓存（`cmake/WebView2.cmake`） |
+| macOS | Cocoa / WebKit / QuartzCore | Xcode SDK 系统框架 |
+| Linux | GTK3 + WebKitGTK 4.1 | 发行版包（`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`），CMake 通过 PkgConfig 查找 |
 
 选型原则：成熟、跨平台、零/低运行时代价；JSON 与日志是热路径，直接选目前最快的 C 实现。
 
@@ -435,28 +481,29 @@ pwsh -File scripts/build.ps1 -BuildType Debug `
 
 ## 已知限制
 
-当前实现是「核心框架」而非 Tauri 全家桶，明确未覆盖：
-
-- **仅 Windows**：macOS（WKWebView）/ Linux（WebKitGTK）后端尚未实现，
-  但 `runtime/win32` 与 `core` 的边界是为多后端预留的。
-- **无菜单栏 / 系统托盘 / 自动更新 / 打包（NSIS、MSI）**。
+- **无菜单栏 / 系统托盘 / 自动更新 / 打包（NSIS、MSI、.app、deb）**。
 - **无权限（capabilities）与 IPC 隔离**：Tauri v2 的 ACL 模型没有实现。
 - **`TAURI_COMMAND` 的语法是 C++ 版**：`TAURI_COMMAND(name, (type, arg), ...) { ... }`，
   不是逐字照搬 `#[tauri::command]`；返回值类型由 `auto` 推导，不能写 `-> T`。
-- **透明窗口**：已设置 WebView2 背景色与分层窗口，但 Windows 上的完全镂空/圆角仍需 DWM 定制。
-- **DevTools 关闭**是 no-op（WebView2 未暴露关闭 API），只切回窗口焦点。
 - **不兼容官方 `@tauri-apps/api` npm 包**：JS 侧提供的是本项目自带的、接口同名的
   `window.__TAURI__`；线协议见上文，必要时可自行适配。
-- **资源内嵌工具**已提供（`tools/asset_embed.cpp`），默认示例走目录加载，
-  便于开发期热更新。
+- **平台差异**：
+  - Windows 透明窗口为尽力实现（分层窗口 + WebView2 背景色），完全镂空仍需 DWM 定制；
+    DevTools 关闭是 no-op（WebView2 未暴露关闭 API）。
+  - macOS 没有公开的“程序化打开/关闭 DevTools” API，`open_devtools()` 会启用
+    `inspectable` 并提示右键检查元素；`native_handle()` 返回 `NSWindow*`。
+  - Linux 的窗口移动/置顶在 Wayland 下受合成器限制；透明背景与打印依赖 GTK/WebKit 版本。
+- **基准程序仅 Windows 构建**：核心层跨平台，基准本身尚未移植到 POSIX。
+- **macOS 应用未打包为 `.app`**：当前产物是可执行文件，`resource_dir()` 在
+  `Contents/MacOS` 布局下会自动指向 `Contents/Resources`，打包脚本仍在路线图中。
 
 ## 路线图
 
-1. `tauri_asset_embed` 接入示例（release 构建单文件分发）。
-2. 插件体系示例：`fs` / `dialog` / `clipboard` / `shell`。
-3. macOS / Linux 后端。
-4. 可选的 `@tauri-apps/api` 兼容层。
-5. Windows 打包脚本（NSIS）。
+1. 插件体系示例：`fs` / `dialog` / `clipboard` / `shell`。
+2. 打包：Windows NSIS、macOS `.app`、Linux AppImage/deb。
+3. 可选的 `@tauri-apps/api` 兼容层。
+4. 菜单栏、系统托盘、全局快捷键。
+5. 把基准程序移植到 macOS/Linux 并接入 CI。
 
 ---
 
@@ -470,4 +517,3 @@ pwsh -File scripts/build.ps1 -BuildType Debug `
 API 设计、`tauri.conf.json` 字段与 IPC 命名参考并致敬
 [Tauri](https://github.com/tauri-apps/tauri)（MIT OR Apache-2.0）。
 本项目为独立实现，未复制 Tauri 的 Rust 源码。
-

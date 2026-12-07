@@ -1,7 +1,7 @@
 // Copyright 2019-2026 Tauri-C++ contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// UTF-8 <-> UTF-16 helpers (internal).
+// UTF-8 <-> UTF-16 helpers (Win32 backend only).
 #pragma once
 
 #include <windows.h>
