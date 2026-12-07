@@ -1,0 +1,114 @@
+name: Bench
+
+# Weekly (and on-demand) benchmark run.
+#
+# Kept separate from ci.yml so that a slower, noisier benchmark never blocks a
+# pull request. The benchmark targets are part of the repository, so the build
+# is a hard failure: only the optional run/upload steps are tolerant.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Mondays at 03:17 UTC - off the top of the hour to avoid the cron spike.
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # PowerShell is the default on Windows runners; pinned here for clarity.
+    shell: pwsh
+
+env:
+  BENCH_EXE: build/bench/tauri_bench.exe
+  RESULTS_DIR: bench-results
+
+jobs:
+  benchmarks:
+    name: benchmarks (Release)
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Verify the toolchain
+        run: |
+          foreach ($tool in 'cl', 'cmake', 'ninja') {
+            $resolved = Get-Command $tool -ErrorAction SilentlyContinue
+            if (-not $resolved) { throw "$tool was not found on PATH" }
+            Write-Host "$tool -> $($resolved.Source)"
+          }
+          cmake --version
+          ninja --version
+
+      # Same cache as ci.yml: skips the WebView2 NuGet download at configure time.
+      - name: Cache the WebView2 SDK
+        uses: actions/cache@v4
+        with:
+          path: build/_deps/webview2
+          key: ${{ runner.os }}-webview2-${{ hashFiles('cmake/WebView2.cmake') }}
+          restore-keys: |
+            ${{ runner.os }}-webview2-
+
+      # Tests and examples are switched off: this job only exercises bench/.
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DTAURI_BUILD_TESTS=OFF
+          -DTAURI_BUILD_EXAMPLES=OFF
+          -DTAURI_BUILD_BENCHMARKS=ON
+
+      - name: Build
+        run: cmake --build build --config Release -j 4
+
+      - name: Run the benchmarks
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:RESULTS_DIR | Out-Null
+          $output = Join-Path $env:RESULTS_DIR 'tauri_bench.txt'
+
+          if (-not (Test-Path -LiteralPath $env:BENCH_EXE)) {
+            Write-Warning "$env:BENCH_EXE was not produced by the build; skipping the run."
+            'tauri_bench was not produced by the build.' | Set-Content -Encoding utf8 $output
+            'Benchmark executable not found; only the build was validated.' |
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+
+          & $env:BENCH_EXE 2>&1 | Tee-Object -FilePath $output
+          if ($LASTEXITCODE -ne 0) {
+            throw "tauri_bench failed with exit code $LASTEXITCODE"
+          }
+
+          $text = (Get-Content -LiteralPath $output -Raw)
+          if ($null -eq $text) { $text = '' }
+          $text = $text.TrimEnd()
+          if ($text.Length -gt 60000) {
+            $text = '... (truncated to the last 60000 characters)' + "`n" +
+              $text.Substring($text.Length - 60000)
+          }
+          $fence = '```'
+          $summary = @('## tauri_bench', '', ($fence + 'text'), $text, $fence) -join "`n"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $summary
+
+      - name: Upload the benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-bench-${{ github.run_number }}
+          path: bench-results/
+          # Re-running the job must not fail with a duplicate-artifact conflict.
+          overwrite: true
+          if-no-files-found: warn
+          retention-days: 90

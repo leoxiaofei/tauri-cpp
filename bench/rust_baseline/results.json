@@ -1,0 +1,25 @@
+{
+  "command_dispatch": {
+    "checksum": 39500000,
+    "iterations": 500000,
+    "ns_per_op": 1080.278,
+    "total_ns": 540139200
+  },
+  "cpu": "Intel(R) Core(TM) Ultra 7 265K",
+  "json_decode": {
+    "checksum": 14555633995713443072,
+    "iterations": 1000000,
+    "ns_per_op": 700.42,
+    "total_ns": 700419700
+  },
+  "json_encode": {
+    "checksum": 69000000,
+    "iterations": 1000000,
+    "ns_per_op": 304.353,
+    "total_ns": 304353200
+  },
+  "os": "Microsoft Windows 11 Pro 10.0.28000 (x86_64)",
+  "timestamp_utc": "2026-12-07T13:41:17.938Z",
+  "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "warmup_iterations": 50000
+}

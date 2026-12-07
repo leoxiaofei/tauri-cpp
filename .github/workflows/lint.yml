@@ -1,0 +1,95 @@
+name: Lint
+
+# Formatting gate for first-party C/C++ sources.
+#
+# The check only runs when the repository contains a root .clang-format file, so
+# the workflow stays harmless on forks that drop the configuration. Files under
+# third_party/ are not checked: they are upstream submodules pinned by SHA.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # PowerShell is the default on Windows runners; pinned here for clarity.
+    shell: pwsh
+
+env:
+  # Pinned to a specific PyPI wheel so the gate does not silently change when the
+  # runner image ships a different LLVM version.
+  CLANG_FORMAT_VERSION: '18.1.8'
+
+jobs:
+  format:
+    name: clang-format
+    runs-on: windows-2022
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Only first-party sources are formatted; submodules are not needed.
+          fetch-depth: 1
+
+      - name: Detect the clang-format configuration
+        id: style
+        run: |
+          if (Test-Path -LiteralPath '.clang-format') {
+            Write-Host '.clang-format found; the formatting check is enabled.'
+            'enabled=true' | Add-Content -Path $env:GITHUB_OUTPUT
+          } else {
+            Write-Host 'No .clang-format in the repository; skipping the formatting check.'
+            'enabled=false' | Add-Content -Path $env:GITHUB_OUTPUT
+          }
+
+      - name: Install clang-format
+        if: steps.style.outputs.enabled == 'true'
+        run: |
+          $toolDir = Join-Path $env:RUNNER_TEMP 'clang-format'
+          python -m pip install --disable-pip-version-check --quiet --target $toolDir "clang-format==$env:CLANG_FORMAT_VERSION"
+
+          $exe = Join-Path $toolDir 'clang_format\data\bin\clang-format.exe'
+          if (-not (Test-Path -LiteralPath $exe)) {
+            $found = Get-ChildItem -Path $toolDir -Recurse -Filter 'clang-format.exe' |
+              Select-Object -First 1
+            if ($found) { $exe = $found.FullName }
+          }
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "clang-format $env:CLANG_FORMAT_VERSION was not installed into $toolDir"
+          }
+
+          "CLANG_FORMAT_EXE=$exe" | Add-Content -Path $env:GITHUB_ENV
+          Write-Host "clang-format: $exe"
+          & $exe --version
+
+      - name: Check C/C++ formatting
+        if: steps.style.outputs.enabled == 'true'
+        run: |
+          $pathspecs = @('*.c', '*.cc', '*.cpp', '*.cxx', '*.h', '*.hh', '*.hpp', '*.hxx')
+          $files = @(git ls-files -- $pathspecs)
+          if ($files.Count -eq 0) {
+            Write-Host 'No tracked C/C++ sources; nothing to check.'
+            exit 0
+          }
+
+          $failures = @()
+          foreach ($file in $files) {
+            & $env:CLANG_FORMAT_EXE --dry-run --Werror --style=file $file 2>&1 |
+              ForEach-Object { Write-Host $_ }
+            if ($LASTEXITCODE -ne 0) { $failures += $file }
+          }
+
+          if ($failures.Count -gt 0) {
+            Write-Host "::error::clang-format flagged $($failures.Count) of $($files.Count) file(s):"
+            $failures | ForEach-Object { Write-Host "  $_" }
+            Write-Host 'Fix with: clang-format -i <file>   (or: git clang-format)'
+            exit 1
+          }
+
+          Write-Host "All $($files.Count) tracked C/C++ files are clang-format clean."

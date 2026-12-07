@@ -1,0 +1,31 @@
+# Build outputs
+/build/
+/build-rel/
+/out/
+/.vs/
+/.vscode/
+/cmake-build-*/
+CMakeUserPresets.json
+
+# Reference sources (fetched by scripts/fetch-reference.ps1)
+/reference/
+
+# Third-party downloaded artifacts (WebView2 SDK cache)
+/.cache/
+
+# Rust benchmarks
+/bench/rust_baseline/target/
+
+# Binaries
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.obj
+
+# OS cruft
+Thumbs.db
+.DS_Store
+
+bench-results/
+

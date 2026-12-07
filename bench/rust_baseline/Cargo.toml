@@ -1,0 +1,16 @@
+# Rust baseline benchmark for tauri-cpp.
+#
+# Deliberately tiny: the only dependency is serde_json, which is the exact
+# library a Rust/Tauri application would use on this hot path.
+# The resolved version is pinned in Cargo.lock (generate/keep it; see README).
+
+[package]
+name = "rust_baseline"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Rust (serde_json) baseline for the tauri-cpp JSON serialization and IPC command dispatch hot path"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde_json = "1"

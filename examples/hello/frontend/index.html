@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hello, Tauri C++</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header>
+        <h1>tauri<span>-cpp</span></h1>
+        <p class="subtitle">A C++17 reimplementation of the Tauri framework</p>
+      </header>
+
+      <section class="card">
+        <h2>Commands</h2>
+        <div class="row">
+          <input id="name" value="Tauri" aria-label="Name" />
+          <button id="greet">invoke greet</button>
+        </div>
+        <div class="row">
+          <button id="add">async add 20 + 22</button>
+          <button id="square">async square 9</button>
+        </div>
+        <pre id="command-output">No command invoked yet.</pre>
+      </section>
+
+      <section class="card">
+        <h2>State</h2>
+        <div class="row">
+          <button id="bump">bump counter</button>
+          <span class="badge">value: <strong id="counter">0</strong></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Events</h2>
+        <div class="row">
+          <button id="emit">emit frontend-ping</button>
+        </div>
+        <pre id="event-output">No event received yet.</pre>
+      </section>
+
+      <section class="card">
+        <h2>Window</h2>
+        <div class="row">
+          <button id="title">set title</button>
+          <button id="size">resize to 1100x760</button>
+          <button id="info">window info</button>
+        </div>
+        <pre id="window-output">-</pre>
+      </section>
+
+      <footer>
+        <span id="app-info">loading…</span>
+      </footer>
+    </main>
+    <script src="main.js"></script>
+  </body>
+</html>

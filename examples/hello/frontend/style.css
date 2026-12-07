@@ -1,0 +1,124 @@
+:root {
+  color-scheme: dark;
+  --bg: #14161c;
+  --panel: #1d2029;
+  --panel-border: #2b2f3b;
+  --text: #e7e9ee;
+  --muted: #98a0b3;
+  --accent: #ffb020;
+  --accent-strong: #ff8a00;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: radial-gradient(circle at 20% 0%, #242a3a 0%, var(--bg) 55%);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+.app {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 32px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+header h1 {
+  margin: 0;
+  font-size: 42px;
+  letter-spacing: -1px;
+}
+
+header h1 span {
+  color: var(--accent);
+}
+
+.subtitle {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.card h2 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 1.4px;
+  color: var(--muted);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+input {
+  background: #12141a;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px 10px;
+  min-width: 180px;
+}
+
+button {
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+  border: 0;
+  border-radius: 8px;
+  color: #201400;
+  cursor: pointer;
+  font-weight: 600;
+  padding: 8px 14px;
+}
+
+button:hover {
+  filter: brightness(1.08);
+}
+
+button:active {
+  transform: translateY(1px);
+}
+
+pre {
+  background: #12141a;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #b9e6c8;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  min-height: 38px;
+}
+
+.badge {
+  color: var(--muted);
+}
+
+.badge strong {
+  color: var(--accent);
+}
+
+footer {
+  color: var(--muted);
+  font-size: 13px;
+}

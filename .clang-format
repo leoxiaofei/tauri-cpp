@@ -1,0 +1,31 @@
+# clang-format configuration for tauri-cpp.
+#
+# Based on the Google style, adjusted to the conventions used by this tree:
+# a 100-column limit instead of Google's 80, and explicit 2-space indentation.
+# Apply with:  clang-format -i <files>
+#
+# Verified against clang-format 18.1.8 (the version pinned by
+# .github/workflows/lint.yml).
+---
+Language: Cpp
+BasedOnStyle: Google
+
+Standard: c++17
+
+# --- Indentation -----------------------------------------------------------
+IndentWidth: 2
+ContinuationIndentWidth: 4
+TabWidth: 8
+UseTab: Never
+
+# --- Line width ------------------------------------------------------------
+# Google's default of 80 is too narrow for the template-heavy public API.
+ColumnLimit: 100
+
+# --- Local conventions -----------------------------------------------------
+# Short switch arms are written on a single line throughout the JSON layer.
+AllowShortCaseLabelsOnASingleLine: true
+
+# Keep the existing include grouping (standard library, third-party, project)
+# instead of letting clang-format re-categorise and merge the blocks.
+IncludeBlocks: Preserve
