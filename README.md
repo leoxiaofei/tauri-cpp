@@ -1,5 +1,9 @@
 # tauri-cpp
 
+[![CI](https://github.com/leoxiaofei/tauri-cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/leoxiaofei/tauri-cpp/actions/workflows/ci.yml)
+[![Lint](https://github.com/leoxiaofei/tauri-cpp/actions/workflows/lint.yml/badge.svg)](https://github.com/leoxiaofei/tauri-cpp/actions/workflows/lint.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
+
 > 用 C++17 把 [Tauri](https://github.com/tauri-apps/tauri) 的应用框架重新实现了一遍：
 > 同样的 `Builder` / `AppHandle` / `WebviewWindow` / `Command` / `Event` 心智模型，
 > 底层换成 Win32 + Microsoft Edge WebView2，工程用 CMake 管理。
