@@ -101,13 +101,15 @@ int main(int argc, char** argv) {
       .setup([](tauri::AppHandle& app) {
         app.emit("app-ready", std::string("tauri-cpp is ready"));
         if (g_self_test) {
-          // Fail the test if the frontend does not report back in time.
+          // Fail the test if the frontend does not report back in time. Poll in
+          // short intervals so a successful run does not wait for the timeout.
           tauri::async_runtime::spawn([app]() {
-            std::this_thread::sleep_for(std::chrono::seconds(25));
-            if (g_self_test_reports.load() < 8) {
-              std::cerr << "[self-test] timed out waiting for the webview" << std::endl;
-              app.exit(2);
+            for (int attempt = 0; attempt < 100; ++attempt) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(250));
+              if (g_self_test_reports.load() >= 8) return;
             }
+            std::cerr << "[self-test] timed out waiting for the webview" << std::endl;
+            app.exit(2);
           });
         }
       })
