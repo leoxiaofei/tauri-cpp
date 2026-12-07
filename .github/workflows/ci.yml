@@ -4,7 +4,7 @@ name: CI
 #
 # Three backend families are covered:
 #   * Windows  -> Win32 + WebView2 (SDK downloaded from NuGet and cached)
-#   * macOS    -> AppKit + WKWebView
+#   * macOS    -> AppKit + WKWebView (macos-latest; macos-14 labels are retired)
 #   * Linux    -> GTK3 + WebKitGTK 4.1
 #
 # Third-party dependencies are git submodules pinned by SHA and are checked out
@@ -97,7 +97,7 @@ jobs:
 
   macos:
     name: macos (${{ matrix.build_type }})
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -200,3 +200,4 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 14
+
