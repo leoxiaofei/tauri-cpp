@@ -59,13 +59,13 @@ endif()
 
 add_subdirectory(src)
 
+if(TAURI_BUILD_EXAMPLES)
+  add_subdirectory(examples/hello)
+endif()
+
 if(TAURI_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
-endif()
-
-if(TAURI_BUILD_EXAMPLES)
-  add_subdirectory(examples/hello)
 endif()
 
 if(TAURI_BUILD_BENCHMARKS)
@@ -82,3 +82,4 @@ message(STATUS "  compiler        : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILE
 message(STATUS "  tests           : ${TAURI_BUILD_TESTS}")
 message(STATUS "  examples        : ${TAURI_BUILD_EXAMPLES}")
 message(STATUS "  benchmarks      : ${TAURI_BUILD_BENCHMARKS}")
+
