@@ -51,7 +51,8 @@ struct WebviewCore : std::enable_shared_from_this<WebviewCore> {
   std::unique_ptr<WebViewHost> webview;
 
   WindowEventHandler window_event_handler;
-  std::vector<WindowEventHandler> extra_window_handlers;
+  std::unordered_map<EventId, WindowEventHandler> extra_window_handlers;
+  EventId next_handler_id = 1;
   std::function<bool(const std::string& url)> navigation_handler;
   std::function<void(Webview, const PageLoadPayload&)> page_load_handler;
 

@@ -144,17 +144,17 @@ void Window::destroy() const {
 
 EventId Window::on_window_event(WindowEventHandler handler) const {
   if (!impl_ || !handler) return 0;
-  static std::atomic<EventId> next{1};
-  const EventId id = next.fetch_add(1);
   std::lock_guard<std::mutex> lock(impl_->mutex);
-  impl_->extra_window_handlers.push_back([id, handler](const WindowEvent& event) {
-    (void)id;
-    handler(event);
-  });
+  const EventId id = impl_->next_handler_id++;
+  impl_->extra_window_handlers.emplace(id, std::move(handler));
   return id;
 }
 
-void Window::remove_window_event_listener(EventId) const {}
+void Window::remove_window_event_listener(EventId id) const {
+  if (!impl_) return;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->extra_window_handlers.erase(id);
+}
 
 void Window::emit_json(std::string_view event, std::string payload_json) const {
   if (impl_ && impl_->app) {

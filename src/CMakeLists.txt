@@ -46,7 +46,9 @@ target_link_libraries(
   PRIVATE tauri_webview2 comctl32 shlwapi shell32 user32 gdi32 ole32 oleaut32 uuid
           dwmapi uxtheme advapi32 version)
 
-target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=1)
+target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=1
+                                   PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
 target_compile_features(tauri PUBLIC cxx_std_17)
 
 set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
+

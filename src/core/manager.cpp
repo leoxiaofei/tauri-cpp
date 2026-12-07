@@ -414,7 +414,12 @@ void add_command(CommandRegistry& registry, std::string_view name) {
 // AppCore
 // ---------------------------------------------------------------------------
 
-AppCore::AppCore() { register_builtin_commands(); }
+AppCore::AppCore() {
+#if defined(TAURI_CPP_VERSION)
+  tauri_version = TAURI_CPP_VERSION;
+#endif
+  register_builtin_commands();
+}
 AppCore::~AppCore() = default;
 
 AppHandle AppCore::handle() { return AppHandle(shared_from_this()); }
@@ -650,6 +655,24 @@ void WebviewCore::handle_window_event(const WindowEvent& event) {
   }
 
   if (window_event_handler) window_event_handler(event);
+  {
+    std::vector<WindowEventHandler> handlers;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      handlers.reserve(extra_window_handlers.size());
+      for (const auto& [id, handler] : extra_window_handlers) {
+        (void)id;
+        handlers.push_back(handler);
+      }
+    }
+    for (const auto& handler : handlers) {
+      try {
+        handler(event);
+      } catch (const std::exception& error) {
+        logger()->error("window event listener failed: {}", error.what());
+      }
+    }
+  }
   if (auto core = app) {
     Window handle = window_handle();
     for (const auto& hook : core->window_event_hooks) {
