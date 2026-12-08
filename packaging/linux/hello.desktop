@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=HelloTauri
+GenericName=Example Application
+Comment=A tauri-cpp example application
+Exec=HelloTauri
+Icon=hello
+Terminal=false
+Categories=Utility;
+StartupWMClass=HelloTauri

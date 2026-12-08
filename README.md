@@ -39,6 +39,7 @@
 - [与 Rust Tauri 的 API 对照](#与-rust-tauri-的-api-对照)
 - [性能](#性能)
 - [测试](#测试)
+- [打包](#打包)
 - [第三方依赖](#第三方依赖)
 - [已知限制](#已知限制)
 - [路线图](#路线图)
@@ -66,10 +67,11 @@
 | 资源内嵌工具 | ✅ | `tauri_asset_embed`（CMake 工具）把前端目录与配置嵌入为 C++ 源码 |
 | 内置插件 | ✅ | `fs` / `dialog` / `clipboard` / `shell`，命令名为 `plugin:<name>\|<cmd>`，JS 侧有同名 API |
 | 自动更新 | ✅ | `updater` 插件：manifest 检查、ed25519(minisign) 签名校验、下载并启动平台安装包；HTTP 走 WinHTTP/NSURLSession/libcurl |
+| 打包 | ✅ | CPack：Windows NSIS+ZIP、macOS DMG+tar.gz、Linux deb+tar.gz，CI 自动产包 |
 | 应用菜单栏 | ✅ | 三平台原生菜单栏；支持窗口级菜单（Windows/Linux，macOS 仅应用级）；`on_menu_event` + JS `menu` 事件 |
 | 系统托盘 | ✅ | Windows `Shell_NotifyIcon`、macOS `NSStatusItem`、Linux AppIndicator（无则回退 `GtkStatusIcon`），支持菜单与点击事件 |
 | 全局快捷键 | ✅ | Windows `RegisterHotKey`、macOS Carbon Hot Key、Linux X11 `XGrabKey`；Wayland 会话暂不支持 |
-| 打包（NSIS/.app/deb） | ❌ | 见[已知限制](#已知限制) |
+
 
 ---
 
@@ -163,7 +165,7 @@ tauri-cpp/
 | --- | --- | --- |
 | **Windows** | 10 1809+ / 11 x64 | MSVC 2022+（v143），WebView2 Runtime（Win11 自带） |
 | **macOS** | 11+ | Xcode Command Line Tools（clang + SDK），WKWebView 系统自带 |
-| **Linux** | 发行版较新即可 | GCC 11+/Clang 14+，`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libcurl4-openssl-dev`、`libx11-dev`、`libayatana-appindicator3-dev`（可选）、`pkg-config` |
+| **Linux** | 发行版较新即可 | GCC 11+/Clang 14+，`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libcurl4-openssl-dev`、`libx11-dev`、`libayatana-appindicator3-dev`（可选）、`pkg-config`、`dpkg-deb`（打包） |
 | CMake | ≥ 3.20 | |
 | Ninja | ≥ 1.10 | 可选，脚本优先使用；也可用 Make/VS 生成器 |
 | Git | 任意 | 需要初始化 submodule |
@@ -543,6 +545,38 @@ macOS/Linux 后端（基准程序本身目前只在 Windows 构建）。
 
 ---
 
+## 打包
+
+仓库内置 CPack 配置（[cmake/TauriPackaging.cmake](cmake/TauriPackaging.cmake)），默认随 example 启用
+（`-DTAURI_ENABLE_PACKAGING=ON`，可关闭）：
+
+```powershell
+# Windows
+pwsh scripts/package.ps1 -BuildDir build -BuildType Release
+
+# macOS / Linux
+./scripts/package.sh build Release
+
+# 或者直接走 CMake
+cmake --build build --target package
+```
+
+产物在 `build/packages/`：
+
+| 平台 | 产物 | 说明 |
+| --- | --- | --- |
+| Windows | `HelloTauri-<version>-win64.exe`（NSIS）+ `.zip` | 未安装 NSIS 时退化为 `.zip`；NSIS 安装器支持静默 `/S` |
+| macOS | `HelloTauri-<version>-Darwin.dmg`（内含 `HelloTauri.app`）+ `.tar.gz` | app bundle 带 `Info.plist` 与 `HelloTauri.icns` |
+| Linux | `hellotauri_<version>_amd64.deb` + `.tar.gz` | 安装到 `/usr/bin`，附带 `.desktop` 与 hicolor 图标 |
+
+CI 的 Release 任务会自动产包并上传三个 artifact：`hello-tauri-windows-package`、
+`hello-tauri-macos-package`、`hello-tauri-linux-package`。
+
+打包规则以 HelloTauri 为例：应用自己的 target 参考
+[examples/hello/CMakeLists.txt](examples/hello/CMakeLists.txt) 的 `install()` 规则即可。
+Linux 包的运行时依赖写在 `CPACK_DEBIAN_PACKAGE_DEPENDS`（GTK3、WebKitGTK 4.1、libcurl、X11、AppIndicator）。
+当前没有代码签名/公证（macOS Gatekeeper 与 Windows SmartScreen 会提示），也没有 AppImage。
+
 ## 测试
 
 ```bash
@@ -643,8 +677,8 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 
 ## 路线图
 
-1. 打包：Windows NSIS、macOS `.app`、Linux AppImage/deb。
-2. 权限（capabilities/ACL）模型与更新包的静默安装流程。
+1. Linux AppImage 打包，以及 Windows/macOS 的代码签名与公证。
+2. 权限（capabilities/ACL）模型；更新包的静默安装已覆盖 Windows NSIS/MSI，macOS/Linux 仍交给系统安装器。
 3. 可选的 `@tauri-apps/api` 兼容层。
 4. Wayland 全局快捷键（xdg-desktop-portal GlobalShortcuts）。
 5. 把基准程序移植到 macOS/Linux 并接入 CI。
@@ -661,6 +695,8 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 API 设计、`tauri.conf.json` 字段与 IPC 命名参考并致敬
 [Tauri](https://github.com/tauri-apps/tauri)（MIT OR Apache-2.0）。
 本项目为独立实现，未复制 Tauri 的 Rust 源码。
+
+
 
 
 

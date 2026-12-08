@@ -22,6 +22,7 @@ option(TAURI_BUILD_TESTS "Build the test suite" ON)
 option(TAURI_BUILD_EXAMPLES "Build the example applications" ON)
 option(TAURI_BUILD_BENCHMARKS "Build the benchmarks (Windows only)" OFF)
 option(TAURI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(TAURI_ENABLE_PACKAGING "Generate installable packages for the example application" ON)
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /EHsc)
@@ -81,5 +82,11 @@ message(STATUS "  build type      : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  compiler        : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "  tests           : ${TAURI_BUILD_TESTS}")
 message(STATUS "  examples        : ${TAURI_BUILD_EXAMPLES}")
+
+# Must come after the example install() rules; defines the `package` target.
+if(TAURI_ENABLE_PACKAGING AND TAURI_BUILD_EXAMPLES)
+  include(TauriPackaging)
+endif()
 message(STATUS "  benchmarks      : ${TAURI_BUILD_BENCHMARKS}")
+
 

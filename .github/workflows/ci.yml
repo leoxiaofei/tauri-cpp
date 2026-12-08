@@ -66,6 +66,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-webview2-
 
+      - name: Install NSIS
+        if: matrix.build_type == 'Release'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+
       - name: Configure
         shell: pwsh
         run: >
@@ -82,6 +90,24 @@ jobs:
       - name: Test
         shell: pwsh
         run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
+
+
+      - name: Package
+        if: matrix.build_type == 'Release'
+        shell: pwsh
+        run: cmake --build build --target package
+
+      - name: Upload the Windows installer
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hello-tauri-windows-package
+          path: |
+            build/packages/*.exe
+            build/packages/*.zip
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Upload the example executable
         if: matrix.build_type == 'Release'
@@ -134,6 +160,22 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
+
+      - name: Package
+        if: matrix.build_type == 'Release'
+        run: cmake --build build --target package
+
+      - name: Upload the macOS app
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hello-tauri-macos-package
+          path: |
+            build/packages/*.dmg
+            build/packages/*.tar.gz
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Upload the example binary
         if: matrix.build_type == 'Release'
@@ -200,6 +242,22 @@ jobs:
           cd build/examples/hello
           WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a ./HelloTauri --self-test
 
+      - name: Package
+        if: matrix.build_type == 'Release'
+        run: cmake --build build --target package
+
+      - name: Upload the Linux packages
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hello-tauri-linux-package
+          path: |
+            build/packages/*.deb
+            build/packages/*.tar.gz
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
       - name: Upload the example binary
         if: matrix.build_type == 'Release'
         uses: actions/upload-artifact@v4
@@ -209,6 +267,9 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 14
+
+
+
 
 
 

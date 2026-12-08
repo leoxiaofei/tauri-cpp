@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <fstream>
 #include <mutex>
 #include <thread>
@@ -1542,8 +1543,22 @@ Result<void> platform_http_download(const std::string& url,
 
 Result<void> install_update_package(const std::filesystem::path& package) {
   const std::wstring wide = package.wstring();
-  const HINSTANCE result =
-      ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  std::wstring extension = package.extension().wstring();
+  for (wchar_t& character : extension) {
+    character = static_cast<wchar_t>(std::towlower(character));
+  }
+
+  // NSIS installers understand `/S`, MSI packages run silently through
+  // msiexec. Both still trigger the usual elevation prompt when needed.
+  HINSTANCE result = nullptr;
+  if (extension == L".msi") {
+    const std::wstring parameters = L"/i \"" + wide + L"\" /qn /norestart";
+    result = ShellExecuteW(nullptr, L"runas", L"msiexec.exe", parameters.c_str(), nullptr, SW_HIDE);
+  } else if (extension == L".exe") {
+    result = ShellExecuteW(nullptr, L"open", wide.c_str(), L"/S", nullptr, SW_SHOWNORMAL);
+  } else {
+    result = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
   if (reinterpret_cast<INT_PTR>(result) <= 32) {
     return unexpected(Error::io("failed to launch the update package"));
   }

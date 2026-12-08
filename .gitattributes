@@ -6,3 +6,9 @@
 *.png binary
 *.ico binary
 *.woff2 binary
+*.icns binary
+*.ico binary
+*.png binary
+*.dmg binary
+*.zip binary
+

@@ -410,3 +410,28 @@ NSIS/`.app` 替换流程（打包管线仍在路线图中）。
 - 不做自动降级；仅当远端版本高于当前版本才返回更新。
 - 没有 Tauri v2 的 capability/ACL 限制，更新 endpoint 与公钥由应用自行钉死。
 
+
+---
+
+## 13. 打包
+
+打包由 CPack 驱动，配置集中在 `cmake/TauriPackaging.cmake`，安装规则写在
+`examples/hello/CMakeLists.txt`（应用自己的 target 可照此添加 `install()`）。
+
+| 平台 | 生成器 | 产物 | 关键变量 |
+| --- | --- | --- | --- |
+| Windows | `NSIS;ZIP`（无 makensis 时退化为 ZIP） | `HelloTauri-<ver>-win64.exe`、`.zip` | `CPACK_NSIS_*`、`CPACK_NSIS_MUI_ICON` |
+| macOS | `DragNDrop;TGZ` | `.dmg`（内含 `HelloTauri.app`）、`.tar.gz` | `CPACK_DMG_VOLUME_NAME` |
+| Linux | `DEB;TGZ` | `hellotauri_<ver>_amd64.deb`、`.tar.gz` | `CPACK_DEBIAN_PACKAGE_*` |
+
+- macOS 的 `.app` 不是 CPack Bundle 生成器产出的，而是通过 install 规则直接组装
+  `HelloTauri.app/Contents/{MacOS,Resources,Info.plist}`，这样可精确控制
+  `CFBundleExecutable`/`CFBundleIconFile`；DragNDrop 再把整棵树封装成 DMG。
+- Linux 包名（`CPACK_DEBIAN_PACKAGE_NAME`）使用小写 `hellotauri`（Debian 政策），
+  显示名仍是 `HelloTauri`；`.desktop` 与 SVG 图标分别安装到
+  `share/applications`、`share/icons/hicolor/scalable/apps`。
+- Windows NSIS 安装包包含开始菜单快捷方式与卸载器；更新器调用 `.exe` 时追加
+  `/S`、调用 `.msi` 时走 `msiexec /qn`，实现静默安装（仍由系统弹 UAC）。
+- CPack 产物统一输出到 `<build>/packages`，CI 的 Release 任务上传为三个 artifact。
+
+没有实现：代码签名/公证、Linux AppImage。
