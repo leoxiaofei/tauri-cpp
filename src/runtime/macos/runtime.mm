@@ -1761,4 +1761,17 @@ Result<void> install_update_package(const std::filesystem::path& package) {
     return {};
   }
 }
+Result<void> set_window_menu(void* native_window, const Menu& menu, MenuClickCallback callback) {
+  (void)native_window;
+  (void)menu;
+  (void)callback;
+  return unexpected(Error::unsupported(
+      "per-window menus are not supported on macOS; install an application-wide menu with "
+      "Builder::menu/AppHandle::set_menu"));
+}
+
+Result<void> remove_window_menu(void* native_window) {
+  (void)native_window;
+  return unexpected(Error::unsupported("per-window menus are not supported on macOS"));
+}
 }  // namespace tauri::detail

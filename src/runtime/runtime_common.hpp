@@ -167,6 +167,11 @@ Result<void> set_app_menu(const Menu& menu, MenuClickCallback callback);
 Result<void> remove_app_menu();
 Result<void> set_app_menu_visible(bool visible);
 
+/// Installs/removes a window-level menu bar. Backends that only support an
+/// application-wide menu (macOS) return `Error::unsupported`.
+Result<void> set_window_menu(void* native_window, const Menu& menu, MenuClickCallback callback);
+Result<void> remove_window_menu(void* native_window);
+
 struct TrayCreateOptions {
   std::string id;
   std::string tooltip;

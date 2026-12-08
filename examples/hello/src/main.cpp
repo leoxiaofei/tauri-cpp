@@ -61,7 +61,7 @@ TAURI_ASYNC_COMMAND(slow_square, (int, value)) {
 TAURI_COMMAND(self_test_report, (tauri::AppHandle, app), (std::string, message)) {
   std::cout << "[self-test] " << message << std::endl;
   const int count = ++g_self_test_reports;
-  if (count >= 12) {
+  if (count >= 13) {
     app.exit(0);
   }
 }
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
           tauri::async_runtime::spawn([app]() {
             for (int attempt = 0; attempt < 100; ++attempt) {
               std::this_thread::sleep_for(std::chrono::milliseconds(250));
-              if (g_self_test_reports.load() >= 12) return;
+              if (g_self_test_reports.load() >= 13) return;
             }
             std::cerr << "[self-test] timed out waiting for the webview" << std::endl;
             app.exit(2);
@@ -226,6 +226,26 @@ int main(int argc, char** argv) {
 
               const update = await window.__TAURI__.updater.check();
               await report('updater -> ' + (update ? update.version : 'up to date'));
+
+              let windowMenuText = '';
+              try {
+                const activeWindow = window.__TAURI__.window.getCurrent();
+                await activeWindow.setMenu([{ id: 'win-action', text: 'Window Action' }]);
+                const windowMenuEvent = new Promise((resolve) => {
+                  window.__TAURI__.listen('menu', (event) => {
+                    if (event.payload && event.payload.window) resolve(event.payload);
+                  });
+                });
+                await window.__TAURI__.menu.click('win-action', 'main');
+                const windowMenuPayload = await Promise.race([
+                  windowMenuEvent,
+                  new Promise((_, reject) => setTimeout(() => reject(new Error('window menu timeout')), 3000))
+                ]);
+                windowMenuText = 'window menu -> ' + JSON.stringify(windowMenuPayload);
+              } catch (error) {
+                windowMenuText = 'window menu -> unsupported (' + error.message + ')';
+              }
+              await report(windowMenuText);
             } catch (error) {
               await fail(String(error && error.message ? error.message : error));
             }

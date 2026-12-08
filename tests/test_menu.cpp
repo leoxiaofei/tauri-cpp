@@ -5,6 +5,7 @@
 
 #include <string>
 
+#include "tauri/json.hpp"
 #include "tauri/menu.hpp"
 
 using tauri::Accelerator;
@@ -70,4 +71,36 @@ TEST_CASE("default application menu contains standard entries") {
   CHECK(menu.find("copy") != nullptr);
   CHECK(menu.find("close") != nullptr);
   CHECK(menu.items().size() >= 3);
+}
+
+TEST_CASE("menu_from_json builds nested menus") {
+  auto document = tauri::Json::parse(R"([
+    {"id": "quit", "text": "Quit", "accelerator": "CmdOrCtrl+Q"},
+    {"separator": true},
+    {"text": "Edit", "items": [
+      {"id": "copy", "text": "Copy", "accelerator": "CmdOrCtrl+C"},
+      {"id": "flag", "text": "Flag", "checked": true, "enabled": false}
+    ]}
+  ])");
+  REQUIRE(document.has_value());
+  auto menu = tauri::menu_from_json(document->ref());
+  REQUIRE(menu.has_value());
+  CHECK(menu->size() == 5);
+  REQUIRE(menu->find("copy") != nullptr);
+  CHECK(menu->find("copy")->accelerator.key == "C");
+  REQUIRE(menu->find("flag") != nullptr);
+  CHECK(menu->find("flag")->kind == tauri::MenuItem::Kind::Check);
+  CHECK(menu->find("flag")->checked);
+  CHECK_FALSE(menu->find("flag")->enabled);
+  CHECK(menu->find("quit") != nullptr);
+}
+
+TEST_CASE("menu_from_json rejects malformed input") {
+  auto not_array = tauri::Json::parse(R"({"id": "x"})");
+  REQUIRE(not_array.has_value());
+  CHECK_FALSE(tauri::menu_from_json(not_array->ref()).has_value());
+
+  auto missing_id = tauri::Json::parse(R"([{"text": "No id"}])");
+  REQUIRE(missing_id.has_value());
+  CHECK_FALSE(tauri::menu_from_json(missing_id->ref()).has_value());
 }

@@ -308,7 +308,40 @@ void menu_click(CommandContext& ctx, const JsonRef& args) {
   if (ctx.app == nullptr) throw Error::runtime("AppHandle is not available");
   const JsonRef id = args.require("id");
   if (!id.is_string()) throw Error::invalid_args("`id` must be a string");
-  ctx.app->core()->handle_menu_click(std::string(id.str()));
+  const std::string label = json_string_or(args, "label", "");
+  ctx.app->core()->handle_menu_click(std::string(id.str()), label);
+}
+
+bool window_has_menu(CommandContext& ctx, const JsonRef& args) {
+  if (ctx.app == nullptr) throw Error::runtime("AppHandle is not available");
+  const std::string label = json_string_or(args, "label", "main");
+  auto webview = ctx.app->core()->get_webview(label);
+  if (!webview) throw Error::window("window `" + label + "` not found");
+  return webview->window_handle().has_menu();
+}
+
+void menu_set_window_menu(CommandContext& ctx, const JsonRef& args) {
+  if (ctx.app == nullptr) throw Error::runtime("AppHandle is not available");
+  const JsonRef label = args.require("label");
+  if (!label.is_string()) throw Error::invalid_args("`label` must be a string");
+  auto core = ctx.app->core();
+  auto webview = core->get_webview(label.str());
+  if (!webview) throw Error::window("window `" + std::string(label.str()) + "` not found");
+  auto menu = menu_from_json(args.get("items"));
+  if (!menu) throw menu.error();
+  auto result = webview->window_handle().set_menu(std::move(*menu));
+  if (!result) throw result.error();
+}
+
+void menu_remove_window_menu(CommandContext& ctx, const JsonRef& args) {
+  if (ctx.app == nullptr) throw Error::runtime("AppHandle is not available");
+  const JsonRef label = args.require("label");
+  if (!label.is_string()) throw Error::invalid_args("`label` must be a string");
+  auto core = ctx.app->core();
+  auto webview = core->get_webview(label.str());
+  if (!webview) throw Error::window("window `" + std::string(label.str()) + "` not found");
+  auto result = webview->window_handle().remove_menu();
+  if (!result) throw result.error();
 }
 
 bool parse_base_directory(std::string_view name, BaseDirectory& out) {
@@ -499,7 +532,10 @@ void AppCore::register_builtin_commands() {
   add_command<event_unlisten>(commands, "plugin:event|unlisten");
   add_command<event_emit>(commands, "plugin:event|emit");
   add_command<event_emit_to>(commands, "plugin:event|emit_to");
+  add_command<window_has_menu>(commands, "plugin:window|has_menu");
   add_command<menu_click>(commands, "plugin:menu|click");
+  add_command<menu_set_window_menu>(commands, "plugin:menu|set_window_menu");
+  add_command<menu_remove_window_menu>(commands, "plugin:menu|remove_window_menu");
 }
 
 void AppCore::install_default_scripts() {
@@ -807,7 +843,7 @@ void AppCore::install_app_ui() {
   }
 }
 
-void AppCore::handle_menu_click(const std::string& id) {
+void AppCore::handle_menu_click(const std::string& id, const std::string& window_label) {
   if (id == "quit") {
     request_exit(0);
   } else if (id == "close" || id == "minimize") {
@@ -839,6 +875,7 @@ void AppCore::handle_menu_click(const std::string& id) {
   writer.begin_object();
   writer.key("id").string(id);
   writer.key("source").string("menu");
+  if (!window_label.empty()) writer.key("window").string(window_label);
   writer.end_object();
   emit_event(EmitArgs("menu", writer.dump()), EventTarget::any());
 }

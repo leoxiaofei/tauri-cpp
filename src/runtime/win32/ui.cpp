@@ -1,7 +1,8 @@
 // Copyright 2019-2026 Tauri-C++ contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// Win32 application menu bar, tray icons and global shortcuts.
+// Win32 application/window menu bars, accelerators, tray icons and global
+// shortcuts.
 
 #include "ui.hpp"
 
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -22,6 +24,40 @@
 #include "utf.hpp"
 
 namespace tauri::detail {
+
+Result<UINT> virtual_key_for(const Accelerator& accelerator) {
+  const std::string& key = accelerator.key;
+  if (key.size() == 1) {
+    const char character = key.front();
+    if (character >= 'A' && character <= 'Z') return static_cast<UINT>(character);
+    if (character >= '0' && character <= '9') return static_cast<UINT>(character);
+  }
+  if (key.size() >= 2 && key.front() == 'F') {
+    const int number = std::atoi(key.c_str() + 1);
+    if (number >= 1 && number <= 24) return VK_F1 + static_cast<UINT>(number - 1);
+  }
+  static const std::unordered_map<std::string, UINT> kNamedKeys = {
+      {"Enter", VK_RETURN},      {"Escape", VK_ESCAPE},
+      {"Space", VK_SPACE},       {"Tab", VK_TAB},
+      {"Backspace", VK_BACK},    {"Delete", VK_DELETE},
+      {"Insert", VK_INSERT},     {"Left", VK_LEFT},
+      {"Right", VK_RIGHT},       {"Up", VK_UP},
+      {"Down", VK_DOWN},         {"Home", VK_HOME},
+      {"End", VK_END},           {"PageUp", VK_PRIOR},
+      {"PageDown", VK_NEXT},     {"Comma", VK_OEM_COMMA},
+      {"Period", VK_OEM_PERIOD}, {"Slash", VK_OEM_2},
+      {"Semicolon", VK_OEM_1},   {"Quote", VK_OEM_7},
+      {"BracketLeft", VK_OEM_4}, {"BracketRight", VK_OEM_6},
+      {"Minus", VK_OEM_MINUS},   {"Equal", VK_OEM_PLUS},
+      {"Backquote", VK_OEM_3},   {"Backslash", VK_OEM_5},
+  };
+  auto it = kNamedKeys.find(key);
+  if (it == kNamedKeys.end()) {
+    return unexpected(Error::unsupported("unsupported accelerator key `" + key + "`"));
+  }
+  return it->second;
+}
+
 namespace {
 
 struct MenuCommandMap {
@@ -29,14 +65,116 @@ struct MenuCommandMap {
   UINT next = 1000;
 };
 
-struct AppMenuState {
-  std::mutex mutex;
-  HMENU handle = nullptr;
+struct MenuResources {
+  HMENU menu = nullptr;
+  HACCEL accelerators = nullptr;
   MenuCommandMap commands;
+
+  void destroy() {
+    if (menu != nullptr) DestroyMenu(menu);
+    if (accelerators != nullptr) DestroyAcceleratorTable(accelerators);
+    menu = nullptr;
+    accelerators = nullptr;
+  }
+  MenuResources() = default;
+  MenuResources(const MenuResources&) = delete;
+  MenuResources& operator=(const MenuResources&) = delete;
+  MenuResources(MenuResources&& other) noexcept
+      : menu(other.menu), accelerators(other.accelerators), commands(std::move(other.commands)) {
+    other.menu = nullptr;
+    other.accelerators = nullptr;
+  }
+  MenuResources& operator=(MenuResources&& other) noexcept {
+    if (this != &other) {
+      destroy();
+      menu = other.menu;
+      accelerators = other.accelerators;
+      commands = std::move(other.commands);
+      other.menu = nullptr;
+      other.accelerators = nullptr;
+    }
+    return *this;
+  }
+  ~MenuResources() { destroy(); }
+};
+
+HMENU build_menu(const std::vector<MenuItem>& items, MenuCommandMap& map,
+                 std::vector<ACCEL>& accelerators);
+
+void append_menu_item(HMENU menu, const MenuItem& item, MenuCommandMap& map,
+                      std::vector<ACCEL>& accelerators) {
+  if (item.kind == MenuItem::Kind::Separator) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    return;
+  }
+  std::wstring text = utf8_to_wide(item.text);
+  if (item.kind == MenuItem::Kind::Submenu) {
+    HMENU submenu = build_menu(item.children, map, accelerators);
+    AppendMenuW(menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(submenu), text.c_str());
+    return;
+  }
+  const UINT command = map.next++;
+  map.ids[command] = item.id;
+  if (!item.accelerator.key.empty()) {
+    text += L"\t";
+    text += utf8_to_wide(accelerator_text(item.accelerator));
+    auto virtual_key = virtual_key_for(item.accelerator);
+    if (virtual_key.has_value() && !item.accelerator.meta) {
+      ACCEL accel{};
+      accel.fVirt = FVIRTKEY;
+      if (item.accelerator.shift) accel.fVirt |= FSHIFT;
+      if (item.accelerator.control || item.accelerator.command_or_control) {
+        accel.fVirt |= FCONTROL;
+      }
+      if (item.accelerator.alt) accel.fVirt |= FALT;
+      accel.key = static_cast<WORD>(*virtual_key);
+      accel.cmd = static_cast<WORD>(command);
+      accelerators.push_back(accel);
+    }
+  }
+  UINT flags = MF_STRING;
+  if (!item.enabled) flags |= MF_GRAYED;
+  if (item.kind == MenuItem::Kind::Check && item.checked) flags |= MF_CHECKED;
+  AppendMenuW(menu, flags, command, text.c_str());
+}
+
+HMENU build_menu(const std::vector<MenuItem>& items, MenuCommandMap& map,
+                 std::vector<ACCEL>& accelerators) {
+  HMENU menu = CreatePopupMenu();
+  if (menu == nullptr) return nullptr;
+  for (const auto& item : items) append_menu_item(menu, item, map, accelerators);
+  return menu;
+}
+
+MenuResources build_menu_resources(const Menu& menu) {
+  MenuResources resources;
+  std::vector<ACCEL> accelerators;
+  resources.menu = build_menu(menu.items(), resources.commands, accelerators);
+  if (!accelerators.empty()) {
+    resources.accelerators =
+        CreateAcceleratorTableW(accelerators.data(), static_cast<int>(accelerators.size()));
+  }
+  return resources;
+}
+
+// ---- Shared UI state ------------------------------------------------------
+
+struct AppMenuState {
+  MenuResources resources;
   MenuClickCallback callback;
   bool installed = false;
   bool visible = true;
 };
+
+struct WindowMenuState {
+  MenuResources resources;
+  MenuClickCallback callback;
+};
+
+std::mutex& ui_mutex() {
+  static std::mutex mutex;
+  return mutex;
+}
 
 AppMenuState& app_menu() {
   static AppMenuState state;
@@ -48,36 +186,9 @@ std::vector<HWND>& tracked_windows() {
   return windows;
 }
 
-HMENU build_menu(const std::vector<MenuItem>& items, MenuCommandMap& map);
-
-void append_menu_item(HMENU menu, const MenuItem& item, MenuCommandMap& map) {
-  if (item.kind == MenuItem::Kind::Separator) {
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    return;
-  }
-  std::wstring text = utf8_to_wide(item.text);
-  if (item.kind == MenuItem::Kind::Submenu) {
-    HMENU submenu = build_menu(item.children, map);
-    AppendMenuW(menu, MF_POPUP | MF_STRING, reinterpret_cast<UINT_PTR>(submenu), text.c_str());
-    return;
-  }
-  const UINT command = map.next++;
-  map.ids[command] = item.id;
-  if (!item.accelerator.key.empty()) {
-    text += L"\t";
-    text += utf8_to_wide(accelerator_text(item.accelerator));
-  }
-  UINT flags = MF_STRING;
-  if (!item.enabled) flags |= MF_GRAYED;
-  if (item.kind == MenuItem::Kind::Check && item.checked) flags |= MF_CHECKED;
-  AppendMenuW(menu, flags, command, text.c_str());
-}
-
-HMENU build_menu(const std::vector<MenuItem>& items, MenuCommandMap& map) {
-  HMENU menu = CreatePopupMenu();
-  if (menu == nullptr) return nullptr;
-  for (const auto& item : items) append_menu_item(menu, item, map);
-  return menu;
+std::unordered_map<HWND, WindowMenuState>& window_menus() {
+  static std::unordered_map<HWND, WindowMenuState> menus;
+  return menus;
 }
 
 void apply_menu_locked(HWND window, HMENU menu) {
@@ -249,39 +360,6 @@ HWND hotkey_window() {
   return window;
 }
 
-Result<UINT> virtual_key_for(const Accelerator& accelerator) {
-  const std::string& key = accelerator.key;
-  if (key.size() == 1) {
-    const char character = key.front();
-    if (character >= 'A' && character <= 'Z') return static_cast<UINT>(character);
-    if (character >= '0' && character <= '9') return static_cast<UINT>(character);
-  }
-  if (key.size() >= 2 && key.front() == 'F') {
-    const int number = std::atoi(key.c_str() + 1);
-    if (number >= 1 && number <= 24) return VK_F1 + static_cast<UINT>(number - 1);
-  }
-  static const std::unordered_map<std::string, UINT> kNamedKeys = {
-      {"Enter", VK_RETURN},      {"Escape", VK_ESCAPE},
-      {"Space", VK_SPACE},       {"Tab", VK_TAB},
-      {"Backspace", VK_BACK},    {"Delete", VK_DELETE},
-      {"Insert", VK_INSERT},     {"Left", VK_LEFT},
-      {"Right", VK_RIGHT},       {"Up", VK_UP},
-      {"Down", VK_DOWN},         {"Home", VK_HOME},
-      {"End", VK_END},           {"PageUp", VK_PRIOR},
-      {"PageDown", VK_NEXT},     {"Comma", VK_OEM_COMMA},
-      {"Period", VK_OEM_PERIOD}, {"Slash", VK_OEM_2},
-      {"Semicolon", VK_OEM_1},   {"Quote", VK_OEM_7},
-      {"BracketLeft", VK_OEM_4}, {"BracketRight", VK_OEM_6},
-      {"Minus", VK_OEM_MINUS},   {"Equal", VK_OEM_PLUS},
-      {"Backquote", VK_OEM_3},   {"Backslash", VK_OEM_5},
-  };
-  auto it = kNamedKeys.find(key);
-  if (it == kNamedKeys.end()) {
-    return unexpected(Error::unsupported("unsupported accelerator key `" + key + "`"));
-  }
-  return it->second;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -289,61 +367,99 @@ Result<UINT> virtual_key_for(const Accelerator& accelerator) {
 // ---------------------------------------------------------------------------
 
 void register_window_for_ui(HWND window) {
+  std::lock_guard<std::mutex> lock(ui_mutex());
   auto& windows = tracked_windows();
   if (std::find(windows.begin(), windows.end(), window) == windows.end()) {
     windows.push_back(window);
   }
+  AppMenuState& state = app_menu();
+  if (state.installed && window_menus().find(window) == window_menus().end()) {
+    apply_menu_locked(window, state.visible ? state.resources.menu : nullptr);
+  }
 }
 
 void unregister_window_for_ui(HWND window) {
+  std::lock_guard<std::mutex> lock(ui_mutex());
   auto& windows = tracked_windows();
   windows.erase(std::remove(windows.begin(), windows.end(), window), windows.end());
+  window_menus().erase(window);
 }
 
 void apply_menu_to_window(HWND window) {
+  std::lock_guard<std::mutex> lock(ui_mutex());
   AppMenuState& state = app_menu();
-  std::lock_guard<std::mutex> lock(state.mutex);
-  if (!state.installed || state.handle == nullptr) return;
-  apply_menu_locked(window, state.visible ? state.handle : nullptr);
+  if (!state.installed) return;
+  if (window_menus().find(window) != window_menus().end()) return;
+  apply_menu_locked(window, state.visible ? state.resources.menu : nullptr);
 }
 
-bool dispatch_menu_command(unsigned command_id) {
+bool dispatch_menu_command(HWND window, unsigned command_id) {
   MenuClickCallback callback;
   std::string id;
   {
-    AppMenuState& state = app_menu();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    if (!state.installed) return false;
-    auto it = state.commands.ids.find(command_id);
-    if (it == state.commands.ids.end()) return false;
-    callback = state.callback;
-    id = it->second;
+    std::lock_guard<std::mutex> lock(ui_mutex());
+    auto window_state = window_menus().find(window);
+    if (window_state != window_menus().end()) {
+      auto it = window_state->second.resources.commands.ids.find(command_id);
+      if (it != window_state->second.resources.commands.ids.end()) {
+        callback = window_state->second.callback;
+        id = it->second;
+      }
+    }
+    if (id.empty()) {
+      AppMenuState& state = app_menu();
+      if (!state.installed) return false;
+      auto it = state.resources.commands.ids.find(command_id);
+      if (it == state.resources.commands.ids.end()) return false;
+      callback = state.callback;
+      id = it->second;
+    }
   }
   if (callback) callback(id);
   return true;
 }
 
+bool translate_menu_accelerator(MSG* message) {
+  if (message == nullptr) return false;
+  HWND window = message->hwnd;
+  if (window == nullptr) return false;
+  const HWND root = GetAncestor(window, GA_ROOT);
+  if (root != nullptr) window = root;
+
+  HACCEL accelerators = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(ui_mutex());
+    auto window_state = window_menus().find(window);
+    if (window_state != window_menus().end()) {
+      accelerators = window_state->second.resources.accelerators;
+    } else {
+      AppMenuState& state = app_menu();
+      if (state.installed && state.visible) accelerators = state.resources.accelerators;
+    }
+  }
+  if (accelerators == nullptr) return false;
+  return TranslateAcceleratorW(window, accelerators, message) != 0;
+}
+
 // ---------------------------------------------------------------------------
-// Menu bar
+// Menu bars
 // ---------------------------------------------------------------------------
 
 Result<void> set_app_menu(const Menu& menu, MenuClickCallback callback) {
   if (!EventLoop::instance().is_main_thread()) {
     return unexpected(Error::runtime("the menu must be installed on the main thread"));
   }
+  std::lock_guard<std::mutex> lock(ui_mutex());
   AppMenuState& state = app_menu();
-  std::lock_guard<std::mutex> lock(state.mutex);
-  for (HWND window : tracked_windows()) apply_menu_locked(window, nullptr);
-  if (state.handle != nullptr) {
-    DestroyMenu(state.handle);
-    state.handle = nullptr;
-  }
-  state.commands = MenuCommandMap{};
-  state.callback = std::move(callback);
-  state.handle = build_menu(menu.items(), state.commands);
-  state.installed = state.handle != nullptr;
   for (HWND window : tracked_windows()) {
-    apply_menu_locked(window, state.visible ? state.handle : nullptr);
+    if (window_menus().find(window) == window_menus().end()) apply_menu_locked(window, nullptr);
+  }
+  state.resources = build_menu_resources(menu);
+  state.callback = std::move(callback);
+  state.installed = state.resources.menu != nullptr;
+  for (HWND window : tracked_windows()) {
+    if (window_menus().find(window) != window_menus().end()) continue;
+    apply_menu_locked(window, state.visible ? state.resources.menu : nullptr);
   }
   return {};
 }
@@ -352,12 +468,12 @@ Result<void> remove_app_menu() {
   if (!EventLoop::instance().is_main_thread()) {
     return unexpected(Error::runtime("the menu must be removed on the main thread"));
   }
+  std::lock_guard<std::mutex> lock(ui_mutex());
   AppMenuState& state = app_menu();
-  std::lock_guard<std::mutex> lock(state.mutex);
-  for (HWND window : tracked_windows()) apply_menu_locked(window, nullptr);
-  if (state.handle != nullptr) DestroyMenu(state.handle);
-  state.handle = nullptr;
-  state.commands = MenuCommandMap{};
+  for (HWND window : tracked_windows()) {
+    if (window_menus().find(window) == window_menus().end()) apply_menu_locked(window, nullptr);
+  }
+  state.resources = MenuResources{};
   state.installed = false;
   state.callback = nullptr;
   return {};
@@ -367,13 +483,42 @@ Result<void> set_app_menu_visible(bool visible) {
   if (!EventLoop::instance().is_main_thread()) {
     return unexpected(Error::runtime("the menu must be toggled on the main thread"));
   }
+  std::lock_guard<std::mutex> lock(ui_mutex());
   AppMenuState& state = app_menu();
-  std::lock_guard<std::mutex> lock(state.mutex);
   state.visible = visible;
-  if (!state.installed || state.handle == nullptr) return {};
+  if (!state.installed) return {};
   for (HWND window : tracked_windows()) {
-    apply_menu_locked(window, visible ? state.handle : nullptr);
+    if (window_menus().find(window) != window_menus().end()) continue;
+    apply_menu_locked(window, visible ? state.resources.menu : nullptr);
   }
+  return {};
+}
+
+Result<void> set_window_menu(void* native_window, const Menu& menu, MenuClickCallback callback) {
+  if (!EventLoop::instance().is_main_thread()) {
+    return unexpected(Error::runtime("the menu must be installed on the main thread"));
+  }
+  HWND window = static_cast<HWND>(native_window);
+  if (window == nullptr) return unexpected(Error::window("invalid window"));
+  std::lock_guard<std::mutex> lock(ui_mutex());
+  WindowMenuState& state = window_menus()[window];
+  state.resources = build_menu_resources(menu);
+  state.callback = std::move(callback);
+  apply_menu_locked(window, state.resources.menu);
+  return {};
+}
+
+Result<void> remove_window_menu(void* native_window) {
+  if (!EventLoop::instance().is_main_thread()) {
+    return unexpected(Error::runtime("the menu must be removed on the main thread"));
+  }
+  HWND window = static_cast<HWND>(native_window);
+  if (window == nullptr) return unexpected(Error::window("invalid window"));
+  std::lock_guard<std::mutex> lock(ui_mutex());
+  auto it = window_menus().find(window);
+  if (it != window_menus().end()) window_menus().erase(it);
+  AppMenuState& state = app_menu();
+  apply_menu_locked(window, state.installed && state.visible ? state.resources.menu : nullptr);
   return {};
 }
 
@@ -395,7 +540,8 @@ Result<void> create_tray(const TrayCreateOptions& options, TrayMenuClickCallback
 
   auto state = std::make_unique<TrayState>();
   state->uid = next_tray_uid();
-  state->menu = build_menu(options.menu.items(), state->commands);
+  std::vector<ACCEL> ignored_accelerators;
+  state->menu = build_menu(options.menu.items(), state->commands, ignored_accelerators);
   state->menu_callback = std::move(menu_callback);
   state->click_callback = std::move(click_callback);
 
@@ -445,7 +591,8 @@ Result<void> set_tray_menu(const std::string& id, const Menu& menu,
   if (it == trays.end()) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
   if (it->second->menu != nullptr) DestroyMenu(it->second->menu);
   it->second->commands = MenuCommandMap{};
-  it->second->menu = build_menu(menu.items(), it->second->commands);
+  std::vector<ACCEL> ignored;
+  it->second->menu = build_menu(menu.items(), it->second->commands, ignored);
   it->second->menu_callback = std::move(menu_callback);
   return {};
 }

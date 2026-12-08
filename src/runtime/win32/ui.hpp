@@ -17,7 +17,11 @@ void unregister_window_for_ui(HWND window);
 /// Applies the current application menu (if any and visible) to `window`.
 void apply_menu_to_window(HWND window);
 
-/// Dispatches a `WM_COMMAND` menu id; returns true when it was a menu command.
-bool dispatch_menu_command(unsigned command_id);
+/// Dispatches a `WM_COMMAND` menu id (window menu first, then the app menu);
+/// returns true when it was a menu command.
+bool dispatch_menu_command(HWND window, unsigned command_id);
+
+/// Tries to translate a message through the window/app menu accelerator table.
+bool translate_menu_accelerator(MSG* message);
 
 }  // namespace tauri::detail

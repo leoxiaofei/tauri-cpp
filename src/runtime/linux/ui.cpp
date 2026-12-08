@@ -7,6 +7,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,16 @@
 
 #include "runtime_common.hpp"
 #include "tauri/log.hpp"
+
+#if defined(TAURI_HAS_APPINDICATOR)
+#include <libayatana-appindicator/app-indicator.h>
+#endif
+
+#if defined(TAURI_HAS_X11)
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+#include <gdk/gdkx.h>
+#endif
 
 namespace tauri::detail {
 namespace {
@@ -33,6 +44,9 @@ struct WindowUiEntry {
   GtkWidget* window = nullptr;
   GtkWidget* box = nullptr;
   GtkWidget* menubar = nullptr;
+  bool has_window_menu = false;
+  Menu window_menu;
+  MenuClickCallback window_callback;
 };
 
 LinuxMenuState& menu_state() {
@@ -60,10 +74,32 @@ void dispatch_menu_id(const std::string& id) {
   if (callback) callback(id);
 }
 
+MenuClickCallback window_callback_for(GtkWidget* item) {
+  MenuClickCallback callback;
+  {
+    std::lock_guard<std::mutex> window_lock(window_entries_mutex());
+    for (const auto& [window, entry] : window_entries()) {
+      (void)window;
+      if (!entry.has_window_menu) continue;
+      if (entry.menubar == nullptr) continue;
+      if (gtk_widget_is_ancestor(item, entry.menubar)) {
+        callback = entry.window_callback;
+        break;
+      }
+    }
+  }
+  return callback;
+}
+
 void on_menu_item_activated(GtkMenuItem* item, gpointer data) {
-  (void)item;
   auto* id = static_cast<char*>(data);
-  if (id != nullptr) dispatch_menu_id(id);
+  if (id == nullptr) return;
+  MenuClickCallback window_callback = window_callback_for(GTK_WIDGET(item));
+  if (window_callback) {
+    window_callback(id);
+  } else {
+    dispatch_menu_id(id);
+  }
 }
 
 void append_menu_item(GtkWidget* shell, const MenuItem& item);
@@ -109,8 +145,10 @@ void rebuild_window_menu_locked(WindowUiEntry& entry) {
     gtk_widget_destroy(entry.menubar);
     entry.menubar = nullptr;
   }
-  if (!state.installed || !state.visible) return;
-  GtkWidget* bar = build_menu_bar(state.menu.items());
+  const bool have_menu = entry.has_window_menu || (state.installed && state.visible);
+  if (!have_menu) return;
+  GtkWidget* bar =
+      build_menu_bar(entry.has_window_menu ? entry.window_menu.items() : state.menu.items());
   gtk_box_pack_start(GTK_BOX(entry.box), bar, FALSE, FALSE, 0);
   gtk_box_reorder_child(GTK_BOX(entry.box), bar, 0);
   gtk_widget_show_all(bar);
@@ -125,7 +163,17 @@ struct TrayState {
   TrayMenuClickCallback menu_callback;
   TrayClickCallback click_callback;
   bool visible = true;
+  std::vector<GtkWidget*> retired_menus;
+#if defined(TAURI_HAS_APPINDICATOR)
+  AppIndicator* indicator = nullptr;
+#endif
 };
+
+#if defined(TAURI_HAS_APPINDICATOR)
+bool tray_uses_indicator(const TrayState* state) { return state->indicator != nullptr; }
+#else
+bool tray_uses_indicator(const TrayState*) { return false; }
+#endif
 
 std::unordered_map<std::string, std::unique_ptr<TrayState>>& tray_map() {
   static std::unordered_map<std::string, std::unique_ptr<TrayState>> trays;
@@ -310,6 +358,28 @@ Result<void> create_tray(const TrayCreateOptions& options, TrayMenuClickCallback
         Error::invalid_args("a tray icon with id `" + options.id + "` already exists"));
   }
   auto state = std::make_unique<TrayState>();
+  state->menu_callback = std::move(menu_callback);
+  state->click_callback = std::move(click_callback);
+  build_tray_menu(state.get(), options.menu);
+
+#if defined(TAURI_HAS_APPINDICATOR)
+  const char* icon_name = options.icon.empty() ? "application-x-executable" : options.icon.c_str();
+  AppIndicator* indicator =
+      app_indicator_new(options.id.c_str(), icon_name, APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+  if (indicator != nullptr) {
+    state->indicator = indicator;
+    app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);
+    if (!options.tooltip.empty()) {
+      app_indicator_set_title(indicator, options.tooltip.c_str());
+    }
+    app_indicator_set_menu(indicator, GTK_MENU(state->menu));
+    g_object_ref_sink(indicator);
+    tray_map().emplace(options.id, std::move(state));
+    return {};
+  }
+  logger()->debug("AppIndicator unavailable, falling back to GtkStatusIcon");
+#endif
+
   GtkStatusIcon* icon = gtk_status_icon_new();
   if (icon == nullptr) {
     return unexpected(Error::runtime("failed to create the tray icon"));
@@ -323,9 +393,6 @@ Result<void> create_tray(const TrayCreateOptions& options, TrayMenuClickCallback
   if (!options.tooltip.empty()) {
     gtk_status_icon_set_tooltip_text(icon, options.tooltip.c_str());
   }
-  state->menu_callback = std::move(menu_callback);
-  state->click_callback = std::move(click_callback);
-  build_tray_menu(state.get(), options.menu);
   g_signal_connect(icon, "popup-menu", G_CALLBACK(on_tray_popup_menu), state.get());
   g_signal_connect(icon, "activate", G_CALLBACK(on_tray_activated), state.get());
   gtk_status_icon_set_visible(icon, TRUE);
@@ -337,9 +404,21 @@ Result<void> remove_tray(const std::string& id) {
   std::lock_guard<std::mutex> lock(tray_mutex());
   TrayState* state = find_tray_locked(id);
   if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
-  gtk_status_icon_set_visible(state->icon, FALSE);
-  g_object_unref(state->icon);
+#if defined(TAURI_HAS_APPINDICATOR)
+  if (state->indicator != nullptr) {
+    app_indicator_set_status(state->indicator, APP_INDICATOR_STATUS_PASSIVE);
+    g_object_unref(state->indicator);
+    state->indicator = nullptr;
+  }
+#endif
+  if (state->icon != nullptr) {
+    gtk_status_icon_set_visible(state->icon, FALSE);
+    g_object_unref(state->icon);
+  }
   if (state->menu != nullptr) gtk_widget_destroy(state->menu);
+  for (GtkWidget* retired : state->retired_menus) {
+    if (retired != nullptr) gtk_widget_destroy(retired);
+  }
   tray_map().erase(id);
   return {};
 }
@@ -350,7 +429,14 @@ Result<void> set_tray_menu(const std::string& id, const Menu& menu,
   TrayState* state = find_tray_locked(id);
   if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
   state->menu_callback = std::move(menu_callback);
+  GtkWidget* previous = state->menu;
   build_tray_menu(state, menu);
+#if defined(TAURI_HAS_APPINDICATOR)
+  if (state->indicator != nullptr) {
+    app_indicator_set_menu(state->indicator, GTK_MENU(state->menu));
+  }
+#endif
+  if (previous != nullptr) state->retired_menus.push_back(previous);
   return {};
 }
 
@@ -358,7 +444,13 @@ Result<void> set_tray_tooltip(const std::string& id, const std::string& tooltip)
   std::lock_guard<std::mutex> lock(tray_mutex());
   TrayState* state = find_tray_locked(id);
   if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
-  gtk_status_icon_set_tooltip_text(state->icon, tooltip.c_str());
+#if defined(TAURI_HAS_APPINDICATOR)
+  if (state->indicator != nullptr) {
+    app_indicator_set_title(state->indicator, tooltip.c_str());
+    return {};
+  }
+#endif
+  if (state->icon != nullptr) gtk_status_icon_set_tooltip_text(state->icon, tooltip.c_str());
   return {};
 }
 
@@ -367,7 +459,14 @@ Result<void> set_tray_visible(const std::string& id, bool visible) {
   TrayState* state = find_tray_locked(id);
   if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
   state->visible = visible;
-  gtk_status_icon_set_visible(state->icon, visible ? TRUE : FALSE);
+#if defined(TAURI_HAS_APPINDICATOR)
+  if (state->indicator != nullptr) {
+    app_indicator_set_status(state->indicator,
+                             visible ? APP_INDICATOR_STATUS_ACTIVE : APP_INDICATOR_STATUS_PASSIVE);
+    return {};
+  }
+#endif
+  if (state->icon != nullptr) gtk_status_icon_set_visible(state->icon, visible ? TRUE : FALSE);
   return {};
 }
 
@@ -375,10 +474,19 @@ Result<void> set_tray_icon(const std::string& id, const std::string& icon) {
   std::lock_guard<std::mutex> lock(tray_mutex());
   TrayState* state = find_tray_locked(id);
   if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
-  if (icon.empty()) {
-    gtk_status_icon_set_from_icon_name(state->icon, "application-x-executable");
-  } else {
-    gtk_status_icon_set_from_file(state->icon, icon.c_str());
+#if defined(TAURI_HAS_APPINDICATOR)
+  if (state->indicator != nullptr) {
+    app_indicator_set_icon_full(state->indicator,
+                                icon.empty() ? "application-x-executable" : icon.c_str(), "");
+    return {};
+  }
+#endif
+  if (state->icon != nullptr) {
+    if (icon.empty()) {
+      gtk_status_icon_set_from_icon_name(state->icon, "application-x-executable");
+    } else {
+      gtk_status_icon_set_from_file(state->icon, icon.c_str());
+    }
   }
   return {};
 }
@@ -393,19 +501,235 @@ bool tray_is_visible(const std::string& id) {
 // Global shortcuts
 // ---------------------------------------------------------------------------
 
+#if defined(TAURI_HAS_X11)
+
+namespace {
+
+struct X11Shortcut {
+  KeyCode keycode = 0;
+  unsigned int modifiers = 0;
+  std::string accelerator;
+  std::function<void()> handler;
+};
+
+std::vector<X11Shortcut>& x11_shortcuts() {
+  static std::vector<X11Shortcut> shortcuts;
+  return shortcuts;
+}
+
+std::mutex& x11_mutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+bool x11_available() {
+  GdkDisplay* display = gdk_display_get_default();
+  return display != nullptr && GDK_IS_X11_DISPLAY(display);
+}
+
+Display* x11_display() { return GDK_DISPLAY_XDISPLAY(gdk_display_get_default()); }
+
+const unsigned int kModifierMask = ShiftMask | ControlMask | Mod1Mask | Mod4Mask;
+const unsigned int kLockMasks[] = {0U, LockMask, Mod2Mask, LockMask | Mod2Mask};
+
+GdkFilterReturn x11_shortcut_filter(GdkXEvent* xevent, GdkEvent*, gpointer) {
+  auto* event = static_cast<XEvent*>(xevent);
+  if (event->type != KeyPress) return GDK_FILTER_CONTINUE;
+  const unsigned int state = event->xkey.state & kModifierMask;
+  std::function<void()> handler;
+  {
+    std::lock_guard<std::mutex> lock(x11_mutex());
+    for (const auto& shortcut : x11_shortcuts()) {
+      if (shortcut.keycode == event->xkey.keycode && shortcut.modifiers == state) {
+        handler = shortcut.handler;
+        break;
+      }
+    }
+  }
+  if (!handler) return GDK_FILTER_CONTINUE;
+  handler();
+  return GDK_FILTER_REMOVE;
+}
+
+Result<KeyCode> x11_keycode(const std::string& key) {
+  static const std::unordered_map<std::string, const char*> kNamedKeys = {
+      {"Enter", "Return"},
+      {"Escape", "Escape"},
+      {"Space", "space"},
+      {"Tab", "Tab"},
+      {"Backspace", "BackSpace"},
+      {"Delete", "Delete"},
+      {"Insert", "Insert"},
+      {"Left", "Left"},
+      {"Right", "Right"},
+      {"Up", "Up"},
+      {"Down", "Down"},
+      {"Home", "Home"},
+      {"End", "End"},
+      {"PageUp", "Prior"},
+      {"PageDown", "Next"},
+      {"Comma", "comma"},
+      {"Period", "period"},
+      {"Slash", "slash"},
+      {"Semicolon", "semicolon"},
+      {"Quote", "apostrophe"},
+      {"BracketLeft", "bracketleft"},
+      {"BracketRight", "bracketright"},
+      {"Minus", "minus"},
+      {"Equal", "equal"},
+      {"Backquote", "grave"},
+      {"Backslash", "backslash"},
+      {"Plus", "plus"},
+  };
+  std::string name = key;
+  auto it = kNamedKeys.find(key);
+  if (it != kNamedKeys.end()) name = it->second;
+  const KeySym symbol = XStringToKeysym(name.c_str());
+  if (symbol == NoSymbol) {
+    return unexpected(Error::unsupported("unsupported accelerator key `" + key + "`"));
+  }
+  const KeyCode keycode = XKeysymToKeycode(x11_display(), symbol);
+  if (keycode == 0) {
+    return unexpected(Error::unsupported("unsupported accelerator key `" + key + "`"));
+  }
+  return keycode;
+}
+
+unsigned int x11_modifiers(const Accelerator& accelerator) {
+  unsigned int modifiers = 0;
+  if (accelerator.shift) modifiers |= ShiftMask;
+  if (accelerator.control || accelerator.command_or_control) modifiers |= ControlMask;
+  if (accelerator.alt) modifiers |= Mod1Mask;
+  if (accelerator.meta) modifiers |= Mod4Mask;
+  return modifiers;
+}
+
+}  // namespace
+
+Result<void> register_global_shortcut(const std::string& accelerator,
+                                      std::function<void()> handler) {
+  if (!x11_available()) {
+    return unexpected(
+        Error::unsupported("global shortcuts require X11; Wayland sessions are not supported yet"));
+  }
+  auto parsed = parse_accelerator(accelerator);
+  if (!parsed) return unexpected(parsed.error());
+  auto keycode = x11_keycode(parsed->key);
+  if (!keycode) return unexpected(keycode.error());
+  const unsigned int modifiers = x11_modifiers(*parsed);
+
+  std::lock_guard<std::mutex> lock(x11_mutex());
+  auto& shortcuts = x11_shortcuts();
+  if (std::any_of(shortcuts.begin(), shortcuts.end(), [&](const X11Shortcut& shortcut) {
+        return shortcut.accelerator == accelerator;
+      })) {
+    return unexpected(Error::invalid_args("shortcut `" + accelerator + "` is already registered"));
+  }
+
+  static std::once_flag filter_once;
+  std::call_once(filter_once, [] { gdk_window_add_filter(nullptr, x11_shortcut_filter, nullptr); });
+
+  Display* display = x11_display();
+  const Window root = DefaultRootWindow(display);
+  for (unsigned int lock_mask : kLockMasks) {
+    XGrabKey(display, *keycode, modifiers | lock_mask, root, True, GrabModeAsync, GrabModeAsync);
+  }
+  XSync(display, False);
+
+  X11Shortcut shortcut;
+  shortcut.keycode = *keycode;
+  shortcut.modifiers = modifiers;
+  shortcut.accelerator = accelerator;
+  shortcut.handler = std::move(handler);
+  shortcuts.push_back(std::move(shortcut));
+  return {};
+}
+
+Result<void> unregister_global_shortcut(const std::string& accelerator) {
+  std::lock_guard<std::mutex> lock(x11_mutex());
+  auto& shortcuts = x11_shortcuts();
+  auto it = std::find_if(shortcuts.begin(), shortcuts.end(), [&](const X11Shortcut& shortcut) {
+    return shortcut.accelerator == accelerator;
+  });
+  if (it == shortcuts.end()) {
+    return unexpected(Error::not_found("shortcut `" + accelerator + "` is not registered"));
+  }
+  Display* display = x11_display();
+  const Window root = DefaultRootWindow(display);
+  for (unsigned int lock_mask : kLockMasks) {
+    XUngrabKey(display, it->keycode, it->modifiers | lock_mask, root);
+  }
+  XSync(display, False);
+  shortcuts.erase(it);
+  return {};
+}
+
+void unregister_all_global_shortcuts() {
+  std::lock_guard<std::mutex> lock(x11_mutex());
+  auto& shortcuts = x11_shortcuts();
+  if (shortcuts.empty()) return;
+  if (!x11_available()) {
+    shortcuts.clear();
+    return;
+  }
+  Display* display = x11_display();
+  const Window root = DefaultRootWindow(display);
+  for (const auto& shortcut : shortcuts) {
+    for (unsigned int lock_mask : kLockMasks) {
+      XUngrabKey(display, shortcut.keycode, shortcut.modifiers | lock_mask, root);
+    }
+  }
+  XSync(display, False);
+  shortcuts.clear();
+}
+
+#else  // !TAURI_HAS_X11
+
 Result<void> register_global_shortcut(const std::string& accelerator,
                                       std::function<void()> handler) {
   (void)accelerator;
   (void)handler;
-  return unexpected(Error::unsupported(
-      "global shortcuts are not implemented on Linux yet (X11/Wayland differences)"));
+  return unexpected(Error::unsupported("built without X11 support"));
 }
 
 Result<void> unregister_global_shortcut(const std::string& accelerator) {
   (void)accelerator;
-  return unexpected(Error::unsupported("global shortcuts are not implemented on Linux yet"));
+  return unexpected(Error::unsupported("built without X11 support"));
 }
 
 void unregister_all_global_shortcuts() {}
 
+#endif  // TAURI_HAS_X11
+
+Result<void> set_window_menu(void* native_window, const Menu& menu, MenuClickCallback callback) {
+  GtkWidget* window = static_cast<GtkWidget*>(native_window);
+  if (window == nullptr) return unexpected(Error::window("invalid window"));
+  std::lock_guard<std::mutex> window_lock(window_entries_mutex());
+  auto& entries = window_entries();
+  auto it = entries.find(window);
+  if (it == entries.end()) return unexpected(Error::window("unknown window"));
+  it->second.has_window_menu = true;
+  it->second.window_menu = menu;
+  it->second.window_callback = std::move(callback);
+  LinuxMenuState& state = menu_state();
+  std::lock_guard<std::mutex> menu_lock(state.mutex);
+  rebuild_window_menu_locked(it->second);
+  return {};
+}
+
+Result<void> remove_window_menu(void* native_window) {
+  GtkWidget* window = static_cast<GtkWidget*>(native_window);
+  if (window == nullptr) return unexpected(Error::window("invalid window"));
+  std::lock_guard<std::mutex> window_lock(window_entries_mutex());
+  auto& entries = window_entries();
+  auto it = entries.find(window);
+  if (it == entries.end()) return unexpected(Error::window("unknown window"));
+  it->second.has_window_menu = false;
+  it->second.window_menu = Menu();
+  it->second.window_callback = nullptr;
+  LinuxMenuState& state = menu_state();
+  std::lock_guard<std::mutex> menu_lock(state.mutex);
+  rebuild_window_menu_locked(it->second);
+  return {};
+}
 }  // namespace tauri::detail

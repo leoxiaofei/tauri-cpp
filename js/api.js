@@ -78,6 +78,9 @@
     const handle = {
       label,
       setTitle: (value) => call('set_title', { value }),
+      setMenu: (items) => invoke('plugin:menu|set_window_menu', { label, items }),
+      removeMenu: () => invoke('plugin:menu|remove_window_menu', { label }),
+      hasMenu: () => call('has_menu'),
       title: () => call('title'),
       close: () => call('close'),
       destroy: () => call('destroy'),
@@ -193,7 +196,7 @@
 
   // ---- menu -------------------------------------------------------------
   const menu = {
-    click: (id) => invoke('plugin:menu|click', { id })
+    click: (id, label) => invoke('plugin:menu|click', label === undefined ? { id } : { id, label })
   }
 
   // ---- updater ----------------------------------------------------------
@@ -255,6 +258,8 @@
     writable: false
   })
 })()
+
+
 
 
 

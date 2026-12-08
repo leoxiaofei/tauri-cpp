@@ -147,6 +147,42 @@ EventId Window::on_window_event(WindowEventHandler handler) const {
   return id;
 }
 
+Result<void> Window::set_menu(Menu menu) const {
+  if (!impl_ || !impl_->window) {
+    return unexpected(Error::window("invalid window"));
+  }
+  auto webview = impl_;
+  Menu copy = menu;
+  auto result = detail::set_window_menu(impl_->window->native_handle(), menu,
+                                        [webview](const std::string& id) {
+                                          if (webview->app)
+                                            webview->app->handle_menu_click(id, webview->label);
+                                        });
+  if (!result) return result;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->window_menu = std::move(copy);
+  impl_->has_window_menu = true;
+  return {};
+}
+
+Result<void> Window::remove_menu() const {
+  if (!impl_ || !impl_->window) {
+    return unexpected(Error::window("invalid window"));
+  }
+  auto result = detail::remove_window_menu(impl_->window->native_handle());
+  if (!result) return result;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->window_menu = Menu();
+  impl_->has_window_menu = false;
+  return {};
+}
+
+bool Window::has_menu() const {
+  if (!impl_) return false;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->has_window_menu;
+}
+
 void Window::remove_window_event_listener(EventId id) const {
   if (!impl_) return;
   std::lock_guard<std::mutex> lock(impl_->mutex);

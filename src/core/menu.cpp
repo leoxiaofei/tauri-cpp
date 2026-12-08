@@ -238,3 +238,53 @@ Menu Menu::default_app_menu() {
 }
 
 }  // namespace tauri
+
+namespace tauri {
+
+Result<Menu> menu_from_json(const JsonRef& items) {
+  if (!items.valid()) return Menu();
+  if (!items.is_array()) {
+    return unexpected(Error::invalid_args("menu items must be an array"));
+  }
+  std::vector<MenuItem> parsed;
+  std::function<Result<std::vector<MenuItem>>(const JsonRef&)> parse_items;
+  parse_items = [&parse_items](const JsonRef& list) -> Result<std::vector<MenuItem>> {
+    std::vector<MenuItem> result;
+    for (JsonRef entry : list.elements()) {
+      if (!entry.is_object()) {
+        return unexpected(Error::invalid_args("menu item must be an object"));
+      }
+      if (json_bool_or(entry, "separator", false)) {
+        result.push_back(MenuItem::separator_item());
+        continue;
+      }
+      const std::string text = json_string_or(entry, "text", "");
+      auto children = entry.get("items");
+      if (!children.valid()) children = entry.get("submenu");
+      if (children.is_array()) {
+        auto parsed_children = parse_items(children);
+        if (!parsed_children) return unexpected(parsed_children.error());
+        result.push_back(MenuItem::submenu(text, std::move(*parsed_children)));
+        continue;
+      }
+      std::string id = json_string_or(entry, "id", "");
+      if (id.empty()) {
+        return unexpected(Error::invalid_args("menu item `" + text + "` has no id"));
+      }
+      const std::string accelerator = json_string_or(entry, "accelerator", "");
+      const bool checked = json_bool_or(entry, "checked", false);
+      MenuItem item = checked ? MenuItem::check(std::move(id), text, checked, accelerator)
+                              : MenuItem::normal(std::move(id), text, accelerator);
+      item.enabled = json_bool_or(entry, "enabled", true);
+      result.push_back(std::move(item));
+    }
+    return result;
+  };
+
+  auto top_level = parse_items(items);
+  if (!top_level) return unexpected(top_level.error());
+  parsed = std::move(*top_level);
+  return Menu(std::move(parsed));
+}
+
+}  // namespace tauri

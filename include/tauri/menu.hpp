@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "tauri/error.hpp"
+#include "tauri/json.hpp"
 
 namespace tauri {
 
@@ -75,6 +76,12 @@ class Menu {
  private:
   std::vector<MenuItem> items_;
 };
+
+/// Builds a menu from the JSON shape used by the `plugin:menu|*` commands:
+///   [{ "id": "quit", "text": "Quit", "accelerator": "CmdOrCtrl+Q" },
+///    { "separator": true },
+///    { "text": "Edit", "items": [ ... ] }]
+Result<Menu> menu_from_json(const JsonRef& items);
 
 /// Called with the id of the clicked entry.
 using MenuEventHandler = std::function<void(const MenuId&)>;

@@ -319,19 +319,32 @@ register_global_shortcut(accelerator, handler) / unregister_global_shortcut / un
 
 | 能力 | Windows (`ui.cpp`) | macOS (`runtime.mm`) | Linux (`ui.cpp`) |
 | --- | --- | --- | --- |
-| 菜单栏 | 每窗口 `SetMenu` + `WM_COMMAND` | `NSApp.mainMenu` + `NSMenuItem` target/action | `GtkMenuBar` 插入窗口 GtkBox |
+| 应用菜单栏 | 每窗口 `SetMenu` + `WM_COMMAND` | `NSApp.mainMenu` + `NSMenuItem` target/action | `GtkMenuBar` 插入窗口 GtkBox |
+| 窗口级菜单 | 每窗口 `HMENU` 覆盖应用菜单 | 返回 `Error::unsupported` | 每窗口 `GtkMenuBar` 覆盖应用菜单 |
+| 菜单 accelerator | `CreateAcceleratorTable` + 消息循环 `TranslateAccelerator` | `keyEquivalent` + modifier mask | 菜单标签展示（未注册 GTK accel） |
 | 菜单事件 | 命令 id → `MenuId` 映射 | `representedObject` 存 id | `g_signal_connect_data` 携带 id |
-| 托盘 | `Shell_NotifyIcon` + 隐藏消息窗口 | `NSStatusItem` + `NSMenu` | `GtkStatusIcon`（已弃用） |
+| 托盘 | `Shell_NotifyIcon` + 隐藏消息窗口 | `NSStatusItem` + `NSMenu` | AppIndicator（`libayatana-appindicator3`），无则回退 `GtkStatusIcon` |
 | 托盘菜单 | `TrackPopupMenu(TPM_RETURNCMD)` | `statusItem.menu` | `gtk_menu_popup_at_pointer` |
-| 全局快捷键 | `RegisterHotKey` + `WM_HOTKEY` | Carbon `RegisterEventHotKey` | 暂不支持 |
-| 加速键文本 | `Menu` 中展示 `\tCtrl+X` | `keyEquivalent` + modifier mask | 菜单标签后追加文本 |
+| 全局快捷键 | `RegisterHotKey` + `WM_HOTKEY` | Carbon `RegisterEventHotKey` | X11 `XGrabKey` + GDK 事件过滤器（Wayland 返回 unsupported） |
 
 菜单点击统一进入 `AppCore::handle_menu_click`：先执行内置动作
 （`quit`/`close`/`minimize`/`undo`/`redo`/`cut`/`copy`/`paste`/`select_all`），
 再调用用户的 `on_menu_event`，最后向 JS 广播 `menu` 事件
-（`{"id": ..., "source": "menu"}`）。托盘点击广播 `tray` 事件。
+（`{"id": ..., "source": "menu", "window": "<label>"}`；应用级菜单没有 `window` 字段）。
+托盘点击广播 `tray` 事件。
 
-`plugin:menu|click` 命令直接调用同一条路径，便于前端或自动化测试触发菜单动作。
+窗口级菜单通过 `Window::set_menu` / `Window::remove_menu` 安装，命令行等价物是
+`plugin:menu|set_window_menu`（`{label, items}`）与 `|remove_window_menu`，
+JS 侧为 `win.setMenu(items)` / `win.removeMenu()` / `win.hasMenu()`。菜单项 JSON
+格式见 `menu_from_json`（`id`/`text`/`accelerator`/`enabled`/`checked`/`separator`/`items`）。
+
+`plugin:menu|click` 命令直接调用同一条路径（可选 `label` 参数用于窗口级事件），
+便于前端或自动化测试触发菜单动作。
+
+Linux 的 X11 快捷键在 `ui.cpp` 中通过 `XGrabKey` 抓取（同时处理 NumLock/CapsLock
+组合），再用 `gdk_window_add_filter` 拦截 `KeyPress` 分发；没有 X11 显示
+（Wayland）时注册返回 `Error::unsupported`。AppIndicator 通过 pkg-config
+`ayatana-appindicator3-0.1` 可选启用（`TAURI_HAS_APPINDICATOR`）。
 
 ---
 
@@ -396,3 +409,4 @@ NSIS/`.app` 替换流程（打包管线仍在路线图中）。
 - 无签名或签名校验失败一律拒绝安装；公钥只来自应用配置，不来自服务端。
 - 不做自动降级；仅当远端版本高于当前版本才返回更新。
 - 没有 Tauri v2 的 capability/ACL 限制，更新 endpoint 与公钥由应用自行钉死。
+

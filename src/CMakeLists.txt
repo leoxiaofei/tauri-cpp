@@ -90,8 +90,33 @@ else()
                                     PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
   find_package(CURL REQUIRED)
   target_link_libraries(tauri PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK CURL::libcurl)
+
+  # Optional X11 backend: enables system-wide shortcuts on X11 sessions.
+  pkg_check_modules(X11 IMPORTED_TARGET x11)
+  if(X11_FOUND)
+    target_link_libraries(tauri PRIVATE PkgConfig::X11)
+    target_compile_definitions(tauri PRIVATE TAURI_HAS_X11=1)
+    message(STATUS "  X11 shortcuts   : enabled")
+  else()
+    message(STATUS "  X11 shortcuts   : disabled (libx11 not found)")
+  endif()
+
+  # Optional AppIndicator backend: lets the tray icon work on Wayland.
+  pkg_check_modules(APPINDICATOR IMPORTED_TARGET ayatana-appindicator3-0.1)
+  if(NOT APPINDICATOR_FOUND)
+    pkg_check_modules(APPINDICATOR IMPORTED_TARGET libayatana-appindicator3-0.1)
+  endif()
+  if(APPINDICATOR_FOUND)
+    target_link_libraries(tauri PRIVATE PkgConfig::APPINDICATOR)
+    target_compile_definitions(tauri PRIVATE TAURI_HAS_APPINDICATOR=1)
+    message(STATUS "  AppIndicator    : enabled")
+  else()
+    message(STATUS "  AppIndicator    : disabled (GtkStatusIcon fallback)")
+  endif()
   set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
 endif()
+
+
 
 
 

@@ -52,6 +52,7 @@ bool pump_until(const std::function<bool()>& predicate, DWORD timeout_ms = 20000
         PostQuitMessage(static_cast<int>(msg.wParam));
         return predicate();
       }
+      if (translate_menu_accelerator(&msg)) continue;
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
@@ -234,6 +235,7 @@ int EventLoop::run() {
   while (!quitting_) {
     const BOOL result = GetMessageW(&msg, nullptr, 0, 0);
     if (result == 0 || result == -1) break;
+    if (translate_menu_accelerator(&msg)) continue;
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }

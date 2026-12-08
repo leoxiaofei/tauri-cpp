@@ -66,9 +66,9 @@
 | 资源内嵌工具 | ✅ | `tauri_asset_embed`（CMake 工具）把前端目录与配置嵌入为 C++ 源码 |
 | 内置插件 | ✅ | `fs` / `dialog` / `clipboard` / `shell`，命令名为 `plugin:<name>\|<cmd>`，JS 侧有同名 API |
 | 自动更新 | ✅ | `updater` 插件：manifest 检查、ed25519(minisign) 签名校验、下载并启动平台安装包；HTTP 走 WinHTTP/NSURLSession/libcurl |
-| 应用菜单栏 | ✅ | 三平台原生菜单栏；`Menu`/`MenuItem`/`Accelerator`，`on_menu_event` + JS `menu` 事件 |
-| 系统托盘 | ✅ | Windows `Shell_NotifyIcon`、macOS `NSStatusItem`、Linux `GtkStatusIcon`，支持菜单与点击事件 |
-| 全局快捷键 | ✅ / ⚠️ | Windows `RegisterHotKey`、macOS Carbon Hot Key；Linux 暂不支持（见限制） |
+| 应用菜单栏 | ✅ | 三平台原生菜单栏；支持窗口级菜单（Windows/Linux，macOS 仅应用级）；`on_menu_event` + JS `menu` 事件 |
+| 系统托盘 | ✅ | Windows `Shell_NotifyIcon`、macOS `NSStatusItem`、Linux AppIndicator（无则回退 `GtkStatusIcon`），支持菜单与点击事件 |
+| 全局快捷键 | ✅ | Windows `RegisterHotKey`、macOS Carbon Hot Key、Linux X11 `XGrabKey`；Wayland 会话暂不支持 |
 | 打包（NSIS/.app/deb） | ❌ | 见[已知限制](#已知限制) |
 
 ---
@@ -163,7 +163,7 @@ tauri-cpp/
 | --- | --- | --- |
 | **Windows** | 10 1809+ / 11 x64 | MSVC 2022+（v143），WebView2 Runtime（Win11 自带） |
 | **macOS** | 11+ | Xcode Command Line Tools（clang + SDK），WKWebView 系统自带 |
-| **Linux** | 发行版较新即可 | GCC 11+/Clang 14+，`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libcurl4-openssl-dev`、`pkg-config` |
+| **Linux** | 发行版较新即可 | GCC 11+/Clang 14+，`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libcurl4-openssl-dev`、`libx11-dev`、`libayatana-appindicator3-dev`（可选）、`pkg-config` |
 | CMake | ≥ 3.20 | |
 | Ninja | ≥ 1.10 | 可选，脚本优先使用；也可用 Make/VS 生成器 |
 | Git | 任意 | 需要初始化 submodule |
@@ -174,7 +174,7 @@ Linux 依赖安装（Debian/Ubuntu）：
 
 ```bash
 sudo apt-get install -y build-essential cmake ninja-build pkg-config \
-     libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-openssl-dev
+     libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-openssl-dev libx11-dev libayatana-appindicator3-dev
 # 无桌面的机器上跑 GUI 测试还需要： xvfb
 ```
 
@@ -354,8 +354,13 @@ const copied = await clipboard.readText();
 await shell.open('https://example.com');
 
 // 菜单：点击菜单项会同时触发 C++ 回调与 JS 的 "menu" 事件
-window.__TAURI__.listen('menu', (event) => console.log(event.payload)); // {id, source}
+window.__TAURI__.listen('menu', (event) => console.log(event.payload)); // {id, source, window?}
 await window.__TAURI__.menu.click('custom-action'); // 便于自动化/自定义触发器
+
+// 窗口级菜单（Windows/Linux；macOS 抛 unsupported）
+const win = window.__TAURI__.window.getCurrent();
+await win.setMenu([{ id: 'win-action', text: 'Window Action' }]);
+await win.removeMenu();
 ```
 
 对应 C++ 侧：
@@ -541,13 +546,13 @@ macOS/Linux 后端（基准程序本身目前只在 Windows 构建）。
 ## 测试
 
 ```bash
-# 单元测试（44 个用例；Windows 261 条断言，macOS/Linux 262 条）
+# 单元测试（46 个用例；Windows 275 条断言，macOS/Linux 276 条）
 ctest --test-dir build --output-on-failure
 # 或直接运行
 ./build/tests/tauri_tests
 ```
 
-真实 WebView 端到端测试（创建窗口、加载内嵌页面、12 步命令/事件/窗口/插件/菜单/更新器调用后退出）：
+真实 WebView 端到端测试（创建窗口、加载内嵌页面、13 步命令/事件/窗口/插件/菜单/窗口菜单/更新器调用后退出）：
 
 ```bash
 # Linux（无桌面环境）
@@ -617,11 +622,14 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 - **不兼容官方 `@tauri-apps/api` npm 包**：JS 侧提供的是本项目自带的、接口同名的
   `window.__TAURI__`；线协议见上文，必要时可自行适配。
 - **菜单/托盘/快捷键的平台差异**：
-  - 菜单是应用级（所有窗口共享），不支持窗口级菜单；Windows 上菜单项里的
-    accelerator 只在菜单里展示，真正的系统级热键请用 `global_shortcut` 注册。
-  - Linux 的全局快捷键尚未实现（X11/Wayland 差异大，后续用 X11 方案补齐）。
-  - Linux 托盘使用已弃用的 `GtkStatusIcon`；在 Wayland 下可能不显示，需要
-    AppIndicator/DBus 方案。
+  - 窗口级菜单：Windows/Linux 支持（`Window::set_menu` / JS `win.setMenu`），macOS
+    的菜单天生是应用级的，窗口级 API 返回 `Error::unsupported`。
+  - Windows 菜单 accelerator 会注册为窗口加速键（`TranslateAccelerator`），但
+    `Cmd/Win` 组合无法用 Win32 ACCEL 表示，需要改用 `global_shortcut`。
+  - Linux 全局快捷键仅在 X11 会话可用；Wayland 下会返回 `Error::unsupported`
+    （需要 xdg-desktop-portal GlobalShortcuts，尚未接入）。
+  - Linux 托盘优先使用 AppIndicator（需要桌面提供 StatusNotifierWatcher）；
+    未安装/无宿主时回退到已弃用的 `GtkStatusIcon`，Wayland 下该回退可能不显示。
   - 托盘点击事件在 macOS 上仅在没有菜单时触发（有菜单时点击弹出菜单）。
 - **平台差异**：
   - Windows 透明窗口为尽力实现（分层窗口 + WebView2 背景色），完全镂空仍需 DWM 定制；
@@ -638,7 +646,7 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 1. 打包：Windows NSIS、macOS `.app`、Linux AppImage/deb。
 2. 权限（capabilities/ACL）模型与更新包的静默安装流程。
 3. 可选的 `@tauri-apps/api` 兼容层。
-4. Linux 全局快捷键（X11）与 AppIndicator 托盘。
+4. Wayland 全局快捷键（xdg-desktop-portal GlobalShortcuts）。
 5. 把基准程序移植到 macOS/Linux 并接入 CI。
 
 ---
@@ -653,5 +661,7 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 API 设计、`tauri.conf.json` 字段与 IPC 命名参考并致敬
 [Tauri](https://github.com/tauri-apps/tauri)（MIT OR Apache-2.0）。
 本项目为独立实现，未复制 Tauri 的 Rust 源码。
+
+
 
 

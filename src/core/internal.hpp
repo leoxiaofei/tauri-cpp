@@ -57,6 +57,8 @@ struct WebviewCore : std::enable_shared_from_this<WebviewCore> {
   std::function<void(Webview, const PageLoadPayload&)> page_load_handler;
 
   std::string current_url;
+  Menu window_menu;
+  bool has_window_menu = false;
   bool devtools_enabled = true;
   double zoom_factor = 1.0;
   bool is_visible = true;
@@ -163,7 +165,7 @@ class AppCore : public std::enable_shared_from_this<AppCore> {
   void install_app_ui();
 
   /// Routes an activated menu entry (also called by `plugin:menu|click`).
-  void handle_menu_click(const std::string& id);
+  void handle_menu_click(const std::string& id, const std::string& window_label = {});
   void handle_tray_click(int kind, double x, double y);
 
   /// Focused-ish window used by the built-in menu actions.

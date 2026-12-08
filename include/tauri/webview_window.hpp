@@ -148,6 +148,9 @@ class WebviewWindow {
   void set_theme(Theme theme) const;
   void start_dragging() const;
   [[nodiscard]] double scale_factor() const;
+  Result<void> set_menu(Menu menu) const { return window().set_menu(std::move(menu)); }
+  Result<void> remove_menu() const { return window().remove_menu(); }
+  [[nodiscard]] bool has_menu() const { return window().has_menu(); }
   void close() const;
   void destroy() const;
   [[nodiscard]] void* native_handle() const;

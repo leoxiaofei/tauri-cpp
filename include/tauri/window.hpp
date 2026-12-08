@@ -15,6 +15,7 @@
 #include "tauri/dpi.hpp"
 #include "tauri/error.hpp"
 #include "tauri/event.hpp"
+#include "tauri/menu.hpp"
 
 namespace tauri {
 
@@ -273,6 +274,12 @@ class Window {
   void close() const;
   /// Destroys the window immediately.
   void destroy() const;
+
+  /// Installs a window-level menu bar (Windows/Linux). On macOS menus are
+  /// application-wide; this returns `Error::unsupported`.
+  Result<void> set_menu(Menu menu) const;
+  Result<void> remove_menu() const;
+  [[nodiscard]] bool has_menu() const;
 
   /// Registers an additional window event handler.
   [[nodiscard]] EventId on_window_event(WindowEventHandler handler) const;
