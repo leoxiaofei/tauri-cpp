@@ -332,3 +332,67 @@ register_global_shortcut(accelerator, handler) / unregister_global_shortcut / un
 （`{"id": ..., "source": "menu"}`）。托盘点击广播 `tray` 事件。
 
 `plugin:menu|click` 命令直接调用同一条路径，便于前端或自动化测试触发菜单动作。
+
+---
+
+## 12. 更新器
+
+实现位于 `include/tauri/updater.hpp`、`src/core/updater.cpp` 与
+`src/plugins/updater.cpp`，平台相关部分在 `runtime_common.hpp` 中声明。
+
+### 12.1 检查流程
+
+1. 读取 `plugins.updater`（`Config::plugins()`），得到 `endpoints`、`pubkey`、
+   `target`（缺省由编译期平台决定：`windows-x86_64`、`darwin-aarch64`、
+   `linux-x86_64` …）和当前版本（`tauri.conf.json` 的 `version`）。
+2. endpoint 支持 `{{target}}`、`{{arch}}`、`{{os}}`、`{{current_version}}` 占位符。
+3. 依次 `GET` 每个 endpoint，解析 `latest.json`：
+   ```json
+   { "version": "0.2.0", "notes": "...", "pub_date": "...",
+     "platforms": { "<target>": { "signature": "...", "url": "..." } } }
+   ```
+   也接受顶层 `url`/`signature`（无 `platforms` 时）。
+4. `compare_versions` 按数字段比较，缺省段补 0；`-prerelease` 低于正式版本。
+5. 至少一个 endpoint 正常响应但没有更新 → 返回 `nullopt`；全部失败 → 返回错误。
+
+### 12.2 下载与校验
+
+- 下载到临时目录 `tauri-cpp-updater/`，保留 URL 中的文件名（非法字符替换为 `_`）。
+- 读取文件后调用 `verify_minisign(data, signature, pubkey)`：
+  - 解析 42 字节公钥（`Ed` + 8 字节 key id + 32 字节公钥）；
+  - 解析签名结构（2 字节算法 + 8 字节 key id + 64 字节签名），校验 key id；
+  - `ED`：对 BLAKE2b-512(file) 做 Ed25519 验签；`Ed`：对文件原文验签
+    （与 minisign 2.x 的常量命名一致，注意与旧文档相反）；
+  - 若存在 trusted comment 的全局签名，则对 `signature || comment` 验签
+    （兼容带/不带 `trusted comment: ` 前缀两种编码）。
+- 校验失败会删除下载文件并返回错误；成功后返回本地路径。
+
+### 12.3 安装
+
+`install_update_package()` 是“尽力而为”的平台启动器：
+
+| 平台 | 行为 |
+| --- | --- |
+| Windows | `ShellExecuteW(L"open", package)`，交给 NSIS/MSI 安装器（UAC 由系统处理） |
+| macOS | `[[NSWorkspace sharedWorkspace] openURL:fileURL]`，交给 `.pkg`/`.dmg` 安装器 |
+| Linux | `chmod +x` 后 `xdg-open` |
+
+因此更新器负责“检查 + 下载 + 验签 + 启动安装器”，不实现 Tauri 的静默
+NSIS/`.app` 替换流程（打包管线仍在路线图中）。
+
+### 12.4 HTTP 抽象
+
+`runtime_common.hpp` 声明 `platform_http_get` / `platform_http_download`，
+`src/core/http.cpp` 统一处理 `file://`（供测试与离线场景）后转发：
+
+| 平台 | 实现 | 依赖 |
+| --- | --- | --- |
+| Windows | WinHTTP | 系统库 `winhttp` |
+| macOS | NSURLSession + dispatch semaphore | 系统框架 |
+| Linux | libcurl | `libcurl4-openssl-dev` |
+
+### 12.5 安全说明
+
+- 无签名或签名校验失败一律拒绝安装；公钥只来自应用配置，不来自服务端。
+- 不做自动降级；仅当远端版本高于当前版本才返回更新。
+- 没有 Tauri v2 的 capability/ACL 限制，更新 endpoint 与公钥由应用自行钉死。

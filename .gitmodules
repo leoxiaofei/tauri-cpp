@@ -18,3 +18,8 @@
 	path = third_party/asio
 	url = https://github.com/chriskohlhoff/asio.git
 	branch = asio-1-39-0
+[submodule "third_party/ed25519"]
+	path = third_party/ed25519
+	url = https://github.com/orlp/ed25519.git
+	branch = master
+

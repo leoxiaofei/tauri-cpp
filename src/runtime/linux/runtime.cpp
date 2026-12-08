@@ -5,16 +5,19 @@
 
 #include "runtime.hpp"
 
+#include <curl/curl.h>
 #include <gtk/gtk.h>
 #include <jsc/jsc.h>
 #include <spawn.h>
 #include <spdlog/spdlog.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <webkit2/webkit2.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -1040,6 +1043,123 @@ Result<void> shell_open(const std::string& target) {
     const std::string reason = error != nullptr ? error->message : "unknown error";
     if (error != nullptr) g_error_free(error);
     return unexpected(Error::io("failed to open `" + target + "`: " + reason));
+  }
+  return {};
+}
+// ---------------------------------------------------------------------------
+// HTTP (libcurl) and update package launch
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::once_flag& curl_once_flag() {
+  static std::once_flag flag;
+  return flag;
+}
+
+struct CurlRequest {
+  CURL* handle = nullptr;
+  curl_slist* headers = nullptr;
+
+  ~CurlRequest() {
+    if (headers != nullptr) curl_slist_free_all(headers);
+    if (handle != nullptr) curl_easy_cleanup(handle);
+  }
+};
+
+Result<CurlRequest> make_curl_request(const std::string& url,
+                                      const std::vector<std::string>& headers) {
+  std::call_once(curl_once_flag(), [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+  CurlRequest request;
+  request.handle = curl_easy_init();
+  if (request.handle == nullptr) {
+    return unexpected(Error::io("failed to initialize libcurl"));
+  }
+  curl_easy_setopt(request.handle, CURLOPT_URL, url.c_str());
+  curl_easy_setopt(request.handle, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(request.handle, CURLOPT_TIMEOUT, 70L);
+  curl_easy_setopt(request.handle, CURLOPT_USERAGENT, "tauri-cpp/0.1");
+  curl_easy_setopt(request.handle, CURLOPT_SSL_VERIFYPEER, 1L);
+  curl_easy_setopt(request.handle, CURLOPT_SSL_VERIFYHOST, 2L);
+  for (const auto& header : headers) {
+    request.headers = curl_slist_append(request.headers, header.c_str());
+  }
+  if (request.headers != nullptr) {
+    curl_easy_setopt(request.handle, CURLOPT_HTTPHEADER, request.headers);
+  }
+  return request;
+}
+
+std::string curl_error(CURLcode code) { return curl_easy_strerror(code); }
+
+std::size_t write_to_string(char* data, std::size_t size, std::size_t count, void* userdata) {
+  auto* output = static_cast<std::string*>(userdata);
+  output->append(data, size * count);
+  return size * count;
+}
+
+std::size_t write_to_file(char* data, std::size_t size, std::size_t count, void* userdata) {
+  auto* output = static_cast<std::FILE*>(userdata);
+  return std::fwrite(data, size, count, output) * size;
+}
+
+}  // namespace
+
+Result<HttpResponse> platform_http_get(const std::string& url,
+                                       const std::vector<std::string>& headers) {
+  auto request = make_curl_request(url, headers);
+  if (!request) return unexpected(request.error());
+  std::string body;
+  curl_easy_setopt(request->handle, CURLOPT_WRITEFUNCTION, write_to_string);
+  curl_easy_setopt(request->handle, CURLOPT_WRITEDATA, &body);
+  const CURLcode code = curl_easy_perform(request->handle);
+  if (code != CURLE_OK) {
+    return unexpected(Error::io("HTTP request failed for `" + url + "`: " + curl_error(code)));
+  }
+  long status = 0;
+  curl_easy_getinfo(request->handle, CURLINFO_RESPONSE_CODE, &status);
+  HttpResponse response;
+  response.status = status;
+  response.body = std::move(body);
+  return response;
+}
+
+Result<void> platform_http_download(const std::string& url,
+                                    const std::filesystem::path& destination) {
+  auto request = make_curl_request(url, {});
+  if (!request) return unexpected(request.error());
+  std::FILE* file = std::fopen(destination.string().c_str(), "wb");
+  if (file == nullptr) {
+    return unexpected(Error::io("cannot write `" + destination.string() + "`"));
+  }
+  curl_easy_setopt(request->handle, CURLOPT_WRITEFUNCTION, write_to_file);
+  curl_easy_setopt(request->handle, CURLOPT_WRITEDATA, file);
+  const CURLcode code = curl_easy_perform(request->handle);
+  std::fclose(file);
+  if (code != CURLE_OK) {
+    std::filesystem::remove(destination);
+    return unexpected(Error::io("download failed for `" + url + "`: " + curl_error(code)));
+  }
+  long status = 0;
+  curl_easy_getinfo(request->handle, CURLINFO_RESPONSE_CODE, &status);
+  if (status < 200 || status >= 300) {
+    std::filesystem::remove(destination);
+    return unexpected(Error::io("HTTP " + std::to_string(status) + " for `" + url + "`"));
+  }
+  return {};
+}
+
+Result<void> install_update_package(const std::filesystem::path& package) {
+  const std::string path = package.string();
+  chmod(path.c_str(), S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH);
+  char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+  GError* error = nullptr;
+  const gboolean spawned =
+      g_spawn_async(nullptr, argv, nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, &error);
+  if (!spawned) {
+    const std::string message = error != nullptr ? error->message : "xdg-open failed";
+    if (error != nullptr) g_error_free(error);
+    return unexpected(Error::io("failed to launch the update package: " + message));
   }
   return {};
 }

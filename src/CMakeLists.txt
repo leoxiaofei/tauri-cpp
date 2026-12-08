@@ -29,13 +29,18 @@ set(TAURI_CORE_SOURCES
     core/webview.cpp
     core/webview_window.cpp
     core/scripts.cpp
+    core/blake2b.cpp
+    core/minisign.cpp
+    core/http.cpp
+    core/updater.cpp
     core/menu.cpp
     core/tray.cpp
     plugins/util.cpp
     plugins/fs.cpp
     plugins/dialog.cpp
     plugins/clipboard.cpp
-    plugins/shell.cpp)
+    plugins/shell.cpp
+    plugins/updater.cpp)
 
 if(WIN32)
   set(TAURI_PLATFORM_SOURCES runtime/win32/runtime.cpp runtime/win32/ui.cpp
@@ -62,7 +67,8 @@ target_include_directories(
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime"
           "${TAURI_RUNTIME_INCLUDE}" "${TAURI_GENERATED_DIR}")
 
-target_link_libraries(tauri PUBLIC tauri_yyjson spdlog::spdlog tauri_asio tauri_expected)
+target_link_libraries(tauri PUBLIC tauri_yyjson spdlog::spdlog tauri_asio tauri_expected
+                                tauri_ed25519)
 target_compile_features(tauri PUBLIC cxx_std_17)
 
 if(WIN32)
@@ -70,7 +76,7 @@ if(WIN32)
                                    PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
   target_link_libraries(
     tauri PRIVATE tauri_webview2 comctl32 shlwapi shell32 user32 gdi32 ole32 oleaut32 uuid
-                  dwmapi uxtheme advapi32 version)
+                  dwmapi uxtheme advapi32 version winhttp)
   set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
 elseif(APPLE)
   target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=0
@@ -82,9 +88,14 @@ elseif(APPLE)
 else()
   target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=0
                                     PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
-  target_link_libraries(tauri PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK)
+  find_package(CURL REQUIRED)
+  target_link_libraries(tauri PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK CURL::libcurl)
   set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
 endif()
+
+
+
+
 
 
 

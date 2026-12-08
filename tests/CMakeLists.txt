@@ -5,11 +5,15 @@ add_executable(tauri_tests
   test_assets.cpp
   test_path.cpp
   test_plugins.cpp
-  test_menu.cpp)
+  test_menu.cpp
+  test_updater.cpp)
 target_link_libraries(tauri_tests PRIVATE tauri tauri_doctest)
-target_include_directories(tauri_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(tauri_tests PRIVATE "${PROJECT_SOURCE_DIR}/include"
+                                                   "${PROJECT_SOURCE_DIR}/src")
 # Modern MSVC STL conflicts with doctest's hand rolled <ostream> declarations.
-target_compile_definitions(tauri_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)
+target_compile_definitions(
+  tauri_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
+                     TAURI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 add_test(NAME tauri_tests COMMAND tauri_tests)
 
 # Optional end-to-end test: creates a real native window (WebView2 / WKWebView /
@@ -32,5 +36,6 @@ if(TAURI_ENABLE_GUI_TESTS AND TARGET HelloTauri)
     WORKING_DIRECTORY $<TARGET_FILE_DIR:HelloTauri>)
   set_tests_properties(hello_selftest PROPERTIES TIMEOUT 90 LABELS "gui")
 endif()
+
 
 

@@ -25,8 +25,16 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://example.invalid/latest.json"],
+      "pubkey": "RWQ4wGHx5NCQMNhodwDqz4U3qjz9UtCWPf2RZP5EUtK3I+vkJm+VOEpA",
+      "disabled": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis"]
   }
 }
+

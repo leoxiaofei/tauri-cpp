@@ -11,12 +11,14 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <spdlog/spdlog.h>
+#include <winhttp.h>
 #include <wrl.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -1409,4 +1411,140 @@ Result<void> shell_open(const std::string& target) {
   return {};
 }
 
+// ---------------------------------------------------------------------------
+// HTTP (WinHTTP) and update package launch
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct WinHttpHandles {
+  HINTERNET session = nullptr;
+  HINTERNET connection = nullptr;
+  HINTERNET request = nullptr;
+
+  ~WinHttpHandles() {
+    if (request != nullptr) WinHttpCloseHandle(request);
+    if (connection != nullptr) WinHttpCloseHandle(connection);
+    if (session != nullptr) WinHttpCloseHandle(session);
+  }
+};
+
+Result<WinHttpHandles> open_winhttp_request(const std::string& url,
+                                            const std::vector<std::string>& headers,
+                                            DWORD* status_out) {
+  const std::wstring wide_url = utf8_to_wide(url);
+  URL_COMPONENTS components{};
+  components.dwStructSize = sizeof(components);
+  components.dwSchemeLength = static_cast<DWORD>(-1);
+  components.dwHostNameLength = static_cast<DWORD>(-1);
+  components.dwUrlPathLength = static_cast<DWORD>(-1);
+  components.dwExtraInfoLength = static_cast<DWORD>(-1);
+  if (!WinHttpCrackUrl(wide_url.c_str(), 0, 0, &components)) {
+    return unexpected(Error::io("invalid URL `" + url + "`"));
+  }
+  const std::wstring host(components.lpszHostName, components.dwHostNameLength);
+  std::wstring path(components.lpszUrlPath, components.dwUrlPathLength);
+  if (components.dwExtraInfoLength > 0) {
+    path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
+  }
+
+  WinHttpHandles handles;
+  handles.session = WinHttpOpen(L"tauri-cpp/0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (handles.session == nullptr) {
+    return unexpected(Error::io("WinHttpOpen failed"));
+  }
+  handles.connection = WinHttpConnect(handles.session, host.c_str(), components.nPort, 0);
+  if (handles.connection == nullptr) {
+    return unexpected(Error::io("WinHttpConnect failed"));
+  }
+  handles.request =
+      WinHttpOpenRequest(handles.connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                         WINHTTP_DEFAULT_ACCEPT_TYPES,
+                         components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+  if (handles.request == nullptr) {
+    return unexpected(Error::io("WinHttpOpenRequest failed"));
+  }
+  for (const auto& header : headers) {
+    const std::wstring wide = utf8_to_wide(header) + L"\r\n";
+    WinHttpAddRequestHeaders(handles.request, wide.c_str(), static_cast<DWORD>(wide.size()),
+                             WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+  }
+  if (!WinHttpSendRequest(handles.request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+      !WinHttpReceiveResponse(handles.request, nullptr)) {
+    return unexpected(Error::io("HTTP request failed for `" + url + "`"));
+  }
+  DWORD status = 0;
+  DWORD size = sizeof(status);
+  WinHttpQueryHeaders(handles.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                      WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+  if (status_out != nullptr) *status_out = status;
+  return handles;
+}
+
+}  // namespace
+
+Result<HttpResponse> platform_http_get(const std::string& url,
+                                       const std::vector<std::string>& headers) {
+  DWORD status = 0;
+  auto handles = open_winhttp_request(url, headers, &status);
+  if (!handles) return unexpected(handles.error());
+
+  HttpResponse response;
+  response.status = static_cast<long>(status);
+  std::vector<char> buffer(64 * 1024);
+  for (;;) {
+    DWORD available = 0;
+    if (!WinHttpQueryDataAvailable(handles->request, &available)) break;
+    if (available == 0) break;
+    while (available > 0) {
+      const DWORD chunk = available > buffer.size() ? static_cast<DWORD>(buffer.size()) : available;
+      DWORD read = 0;
+      if (!WinHttpReadData(handles->request, buffer.data(), chunk, &read) || read == 0) break;
+      response.body.append(buffer.data(), read);
+      available -= read;
+    }
+  }
+  return response;
+}
+
+Result<void> platform_http_download(const std::string& url,
+                                    const std::filesystem::path& destination) {
+  DWORD status = 0;
+  auto handles = open_winhttp_request(url, {}, &status);
+  if (!handles) return unexpected(handles.error());
+  if (status < 200 || status >= 300) {
+    return unexpected(Error::io("HTTP " + std::to_string(status) + " for `" + url + "`"));
+  }
+  std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    return unexpected(Error::io("cannot write `" + destination.string() + "`"));
+  }
+  std::vector<char> buffer(64 * 1024);
+  for (;;) {
+    DWORD available = 0;
+    if (!WinHttpQueryDataAvailable(handles->request, &available)) break;
+    if (available == 0) break;
+    while (available > 0) {
+      const DWORD chunk = available > buffer.size() ? static_cast<DWORD>(buffer.size()) : available;
+      DWORD read = 0;
+      if (!WinHttpReadData(handles->request, buffer.data(), chunk, &read) || read == 0) break;
+      output.write(buffer.data(), read);
+      available -= read;
+    }
+  }
+  if (!output) return unexpected(Error::io("failed to write the downloaded update"));
+  return {};
+}
+
+Result<void> install_update_package(const std::filesystem::path& package) {
+  const std::wstring wide = package.wstring();
+  const HINSTANCE result =
+      ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(result) <= 32) {
+    return unexpected(Error::io("failed to launch the update package"));
+  }
+  return {};
+}
 }  // namespace tauri::detail

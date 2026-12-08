@@ -39,10 +39,13 @@ void init_logger(std::string level) {
 }
 
 std::shared_ptr<spdlog::logger> logger() {
-  std::lock_guard<std::mutex> lock(g_logger_mutex);
-  if (!g_logger) {
-    init_logger();
+  {
+    std::lock_guard<std::mutex> lock(g_logger_mutex);
+    if (g_logger) return g_logger;
   }
+  // init_logger() takes the same mutex, so it must run unlocked.
+  init_logger();
+  std::lock_guard<std::mutex> lock(g_logger_mutex);
   return g_logger;
 }
 

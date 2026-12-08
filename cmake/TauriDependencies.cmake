@@ -6,7 +6,7 @@ include_guard(GLOBAL)
 
 set(TAURI_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 
-foreach(dep yyjson spdlog asio doctest expected)
+foreach(dep yyjson spdlog asio doctest expected ed25519)
   if(NOT EXISTS "${TAURI_DEPS_DIR}/${dep}")
     message(
       FATAL_ERROR
@@ -24,6 +24,18 @@ if(MSVC)
   target_compile_definitions(tauri_yyjson PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
   target_compile_options(tauri_yyjson PRIVATE -w)
+endif()
+
+# --- ed25519: signature verification for the updater (zlib license) ----------
+file(GLOB TAURI_ED25519_SOURCES "${TAURI_DEPS_DIR}/ed25519/src/*.c")
+add_library(tauri_ed25519 STATIC ${TAURI_ED25519_SOURCES})
+target_include_directories(tauri_ed25519 PUBLIC "${TAURI_DEPS_DIR}/ed25519/src")
+set_target_properties(tauri_ed25519 PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+if(MSVC)
+  target_compile_options(tauri_ed25519 PRIVATE /W0)
+  target_compile_definitions(tauri_ed25519 PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(tauri_ed25519 PRIVATE -w)
 endif()
 
 # --- spdlog: fast structured logging (MIT) ----------------------------------
@@ -54,3 +66,4 @@ target_include_directories(tauri_expected INTERFACE "${TAURI_DEPS_DIR}/expected/
 # --- doctest: header-only testing framework (MIT) ---------------------------
 add_library(tauri_doctest INTERFACE)
 target_include_directories(tauri_doctest INTERFACE "${TAURI_DEPS_DIR}/doctest")
+

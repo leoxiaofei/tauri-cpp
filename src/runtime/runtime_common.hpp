@@ -187,6 +187,28 @@ Result<void> set_tray_visible(const std::string& id, bool visible);
 Result<void> set_tray_icon(const std::string& id, const std::string& icon);
 bool tray_is_visible(const std::string& id);
 
+/// HTTP(S) GET via the platform stack (WinHTTP / NSURLSession / libcurl).
+/// `file://` URLs are handled by the core wrapper before reaching this.
+struct HttpResponse {
+  long status = 0;
+  std::string body;
+  std::map<std::string, std::string> headers;
+};
+
+Result<HttpResponse> http_get(const std::string& url, const std::vector<std::string>& headers = {});
+Result<std::string> http_get_text(const std::string& url,
+                                  const std::vector<std::string>& headers = {});
+
+Result<HttpResponse> platform_http_get(const std::string& url,
+                                       const std::vector<std::string>& headers);
+Result<void> http_download(const std::string& url, const std::filesystem::path& destination);
+Result<void> platform_http_download(const std::string& url,
+                                    const std::filesystem::path& destination);
+
+/// Launches a downloaded update package (installer/archive) with the platform
+/// shell. The application is expected to exit afterwards.
+Result<void> install_update_package(const std::filesystem::path& package);
+
 Result<void> register_global_shortcut(const std::string& accelerator,
                                       std::function<void()> handler);
 Result<void> unregister_global_shortcut(const std::string& accelerator);

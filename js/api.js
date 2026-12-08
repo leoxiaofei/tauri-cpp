@@ -196,6 +196,13 @@
     click: (id) => invoke('plugin:menu|click', { id })
   }
 
+  // ---- updater ----------------------------------------------------------
+  const updater = {
+    check: () => invoke('plugin:updater|check'),
+    downloadAndInstall: () => invoke('plugin:updater|download_and_install'),
+    currentVersion: () => invoke('plugin:updater|version')
+  }
+
   // ---- app / path --------------------------------------------------------
   const app = {
     version: () => invoke('plugin:app|version'),
@@ -237,6 +244,7 @@
     clipboard,
     shell,
     menu,
+    updater,
     window: { getCurrent: getCurrentWindow, getAll: getAllWindows },
     webview: { getCurrent: getCurrentWebview }
   }
@@ -247,5 +255,7 @@
     writable: false
   })
 })()
+
+
 
 

@@ -1656,4 +1656,109 @@ void unregister_all_global_shortcuts() {
   hotkeys.clear();
 }
 
+// ---------------------------------------------------------------------------
+// HTTP (NSURLSession) and update package launch
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string trim_header(std::string_view text) {
+  const auto not_space = [](unsigned char character) { return !std::isspace(character); };
+  auto begin = std::find_if(text.begin(), text.end(), not_space);
+  auto end = std::find_if(text.rbegin(), text.rend(), not_space).base();
+  if (begin >= end) return {};
+  return std::string(begin, end);
+}
+
+Result<NSData*> perform_http_get(const std::string& url, const std::vector<std::string>& headers,
+                                 long* status_out) {
+  NSURL* nsurl = [NSURL URLWithString:to_nsstring(url)];
+  if (nsurl == nil) {
+    return unexpected(Error::io("invalid URL `" + url + "`"));
+  }
+  NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:nsurl];
+  request.timeoutInterval = 60;
+  request.HTTPMethod = @"GET";
+  for (const auto& header : headers) {
+    const std::size_t colon = header.find(':');
+    if (colon == std::string::npos) continue;
+    const std::string name = trim_header(std::string_view(header).substr(0, colon));
+    const std::string value = trim_header(std::string_view(header).substr(colon + 1));
+    if (name.empty()) continue;
+    [request setValue:to_nsstring(value) forHTTPHeaderField:to_nsstring(name)];
+  }
+
+  __block NSData* response_data = nil;
+  __block NSInteger status = 0;
+  __block std::string error_message;
+  dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+  NSURLSessionDataTask* task = [[NSURLSession sharedSession]
+      dataTaskWithRequest:request
+        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
+          if (error != nil) error_message = from_nsstring(error.localizedDescription);
+          if (data != nil) response_data = data;
+          if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+            status = ((NSHTTPURLResponse*)response).statusCode;
+          }
+          dispatch_semaphore_signal(semaphore);
+        }];
+  [task resume];
+  if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 70 * NSEC_PER_SEC)) !=
+      0) {
+    return unexpected(Error::io("HTTP request timed out for `" + url + "`"));
+  }
+  if (!error_message.empty()) {
+    return unexpected(Error::io(error_message));
+  }
+  if (status_out != nullptr) *status_out = static_cast<long>(status);
+  return response_data;
+}
+
+}  // namespace
+
+Result<HttpResponse> platform_http_get(const std::string& url,
+                                       const std::vector<std::string>& headers) {
+  @autoreleasepool {
+    long status = 0;
+    auto data = perform_http_get(url, headers, &status);
+    if (!data) return unexpected(data.error());
+    HttpResponse response;
+    response.status = status;
+    if (*data != nil) {
+      response.body.assign(static_cast<const char*>((*data).bytes), (*data).length);
+    }
+    return response;
+  }
+}
+
+Result<void> platform_http_download(const std::string& url,
+                                    const std::filesystem::path& destination) {
+  @autoreleasepool {
+    long status = 0;
+    auto data = perform_http_get(url, {}, &status);
+    if (!data) return unexpected(data.error());
+    if (status < 200 || status >= 300) {
+      return unexpected(Error::io("HTTP " + std::to_string(status) + " for `" + url + "`"));
+    }
+    NSError* write_error = nil;
+    if (![*data writeToFile:to_nsstring(destination.string())
+                    options:NSDataWritingAtomic
+                      error:&write_error]) {
+      return unexpected(Error::io(write_error != nil
+                                      ? from_nsstring(write_error.localizedDescription)
+                                      : "cannot write the downloaded update"));
+    }
+    return {};
+  }
+}
+
+Result<void> install_update_package(const std::filesystem::path& package) {
+  @autoreleasepool {
+    NSURL* url = [NSURL fileURLWithPath:to_nsstring(package.string())];
+    if (url == nil || ![[NSWorkspace sharedWorkspace] openURL:url]) {
+      return unexpected(Error::io("failed to launch the update package"));
+    }
+    return {};
+  }
+}
 }  // namespace tauri::detail

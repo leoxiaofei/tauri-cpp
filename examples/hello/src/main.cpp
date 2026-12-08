@@ -61,7 +61,7 @@ TAURI_ASYNC_COMMAND(slow_square, (int, value)) {
 TAURI_COMMAND(self_test_report, (tauri::AppHandle, app), (std::string, message)) {
   std::cout << "[self-test] " << message << std::endl;
   const int count = ++g_self_test_reports;
-  if (count >= 11) {
+  if (count >= 12) {
     app.exit(0);
   }
 }
@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
       .plugin(std::make_shared<tauri::plugins::DialogPlugin>())
       .plugin(std::make_shared<tauri::plugins::ClipboardPlugin>())
       .plugin(std::make_shared<tauri::plugins::ShellPlugin>())
+      .plugin(std::make_shared<tauri::plugins::UpdaterPlugin>())
       .invoke_handler(
           tauri::generate_handler<greet, add_numbers, bump_counter, counter_value, window_info,
                                   slow_square, self_test_report, self_test_fail>())
@@ -147,7 +148,7 @@ int main(int argc, char** argv) {
           tauri::async_runtime::spawn([app]() {
             for (int attempt = 0; attempt < 100; ++attempt) {
               std::this_thread::sleep_for(std::chrono::milliseconds(250));
-              if (g_self_test_reports.load() >= 11) return;
+              if (g_self_test_reports.load() >= 12) return;
             }
             std::cerr << "[self-test] timed out waiting for the webview" << std::endl;
             app.exit(2);
@@ -222,6 +223,9 @@ int main(int argc, char** argv) {
                 new Promise((_, reject) => setTimeout(() => reject(new Error('menu timeout')), 3000))
               ]);
               await report('menu -> ' + JSON.stringify(menuPayload));
+
+              const update = await window.__TAURI__.updater.check();
+              await report('updater -> ' + (update ? update.version : 'up to date'));
             } catch (error) {
               await fail(String(error && error.message ? error.message : error));
             }

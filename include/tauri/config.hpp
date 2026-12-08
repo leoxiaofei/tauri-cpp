@@ -113,6 +113,9 @@ struct Config {
 
   /// Look up a window configuration by label.
   [[nodiscard]] const WindowConfig* window_config(std::string_view label) const;
+
+  /// The `plugins` section of the configuration (e.g. `plugins.updater`).
+  [[nodiscard]] JsonRef plugins() const { return raw.ref().get("plugins"); }
 };
 
 /// Information about the running application package, mirroring

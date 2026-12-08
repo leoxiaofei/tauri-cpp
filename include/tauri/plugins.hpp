@@ -8,3 +8,4 @@
 #include "tauri/plugins/dialog.hpp"
 #include "tauri/plugins/fs.hpp"
 #include "tauri/plugins/shell.hpp"
+#include "tauri/plugins/updater.hpp"
