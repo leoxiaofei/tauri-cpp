@@ -113,6 +113,13 @@ class AppCore : public std::enable_shared_from_this<AppCore> {
   std::vector<PluginRef> plugins;
   std::function<void(AppHandle&)> setup_hook;
 
+  Menu menu;
+  bool menu_visible = true;
+  std::vector<TrayIconOptions> tray_options;
+  std::vector<std::pair<std::string, std::function<void()>>> global_shortcuts;
+  std::function<void(AppHandle&, const std::string&)> menu_event_hook;
+  std::function<void(AppHandle&, const TrayIconEvent&)> tray_event_hook;
+
   // Windows.
   mutable std::mutex mutex;
   std::unordered_map<std::string, std::shared_ptr<WebviewCore>> webviews;
@@ -150,6 +157,17 @@ class AppCore : public std::enable_shared_from_this<AppCore> {
   void run_setup();
 
   void request_exit(int code);
+
+  /// Installs the menu bar, tray icons and global shortcuts after the windows
+  /// have been created.
+  void install_app_ui();
+
+  /// Routes an activated menu entry (also called by `plugin:menu|click`).
+  void handle_menu_click(const std::string& id);
+  void handle_tray_click(int kind, double x, double y);
+
+  /// Focused-ish window used by the built-in menu actions.
+  std::shared_ptr<WebviewCore> active_webview() const;
 };
 
 /// JSON message envelope sent from JS:

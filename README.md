@@ -64,7 +64,11 @@
 | 异步运行时 | ✅ | asio `thread_pool`，`TAURI_ASYNC_COMMAND` + `async_runtime::spawn` |
 | 路径 API | ✅ | Windows 已知文件夹；macOS `~/Library/*`；Linux XDG 目录 |
 | 资源内嵌工具 | ✅ | `tauri_asset_embed`（CMake 工具）把前端目录与配置嵌入为 C++ 源码 |
-| 菜单 / 托盘 / 更新器 / 打包 | ❌ | 见[已知限制](#已知限制) |
+| 内置插件 | ✅ | `fs` / `dialog` / `clipboard` / `shell`，命令名为 `plugin:<name>\|<cmd>`，JS 侧有同名 API |
+| 应用菜单栏 | ✅ | 三平台原生菜单栏；`Menu`/`MenuItem`/`Accelerator`，`on_menu_event` + JS `menu` 事件 |
+| 系统托盘 | ✅ | Windows `Shell_NotifyIcon`、macOS `NSStatusItem`、Linux `GtkStatusIcon`，支持菜单与点击事件 |
+| 全局快捷键 | ✅ / ⚠️ | Windows `RegisterHotKey`、macOS Carbon Hot Key；Linux 暂不支持（见限制） |
+| 自动更新 / 打包 | ❌ | 见[已知限制](#已知限制) |
 
 ---
 
@@ -323,6 +327,61 @@ await win.setTheme('dark');    await win.theme();     await win.startDragging();
 await win.emit('event', {});   await win.listen('event', cb);
 ```
 
+### 插件 API
+
+```js
+const { fs, dialog, clipboard, shell } = window.__TAURI__;
+
+// fs：路径可以是绝对路径，或用 baseDir 指定 Tauri 基目录
+await fs.writeTextFile('notes.txt', 'hello', { baseDir: 'AppData' });
+const text = await fs.readTextFile('notes.txt', { baseDir: 'AppData' });
+const entries = await fs.readDir('', { baseDir: 'AppData' }); // [{name,path,isFile,isDirectory,size}]
+await fs.mkdir('cache/sub', { baseDir: 'AppCache', recursive: true });
+await fs.rename('a.txt', 'b.txt', { baseDir: 'Temp' });
+await fs.copy('a.txt', 'c.txt', { baseDir: 'Temp' });
+const meta = await fs.metadata('notes.txt', { baseDir: 'AppData' });
+await fs.remove('notes.txt', { baseDir: 'AppData' });
+
+// dialog：原生文件/消息对话框（filters 语法 "Images:png,jpg;Text:txt,md"）
+const files = await dialog.open({ title: 'Pick images', filters: 'Images:png,jpg', multiple: true });
+const target = await dialog.save({ defaultPath: 'export.txt' });
+await dialog.message('Done', 'Export finished', 'info');
+
+// clipboard / shell
+await clipboard.writeText('copied');
+const copied = await clipboard.readText();
+await shell.open('https://example.com');
+
+// 菜单：点击菜单项会同时触发 C++ 回调与 JS 的 "menu" 事件
+window.__TAURI__.listen('menu', (event) => console.log(event.payload)); // {id, source}
+await window.__TAURI__.menu.click('custom-action'); // 便于自动化/自定义触发器
+```
+
+对应 C++ 侧：
+
+```cpp
+tauri::TrayIconOptions tray;
+tray.id = "main";
+tray.tooltip = "HelloTauri";
+tray.menu = tauri::Menu::default_app_menu();
+
+tauri::Builder builder;
+builder.menu(tauri::Menu::with_items({
+           tauri::MenuItem::submenu("App", {
+               tauri::MenuItem::normal("about", "About"),
+               tauri::MenuItem::separator_item(),
+               tauri::MenuItem::normal("quit", "Quit", "CmdOrCtrl+Q")})}))
+       .on_menu_event([](tauri::AppHandle& app, const std::string& id) {
+         if (id == "about") app.emit("about-requested", std::string("v0.1.0"));
+       })
+       .tray(std::move(tray))
+       .on_tray_icon_event([](tauri::AppHandle&, const tauri::TrayIconEvent& event) { /* ... */ })
+       .global_shortcut("CmdOrCtrl+Shift+T", [] { /* ... */ });
+```
+
+运行时也可以调用 `app.set_menu(...)`、`app.show_menu()`、`app.hide_menu()`、
+`app.tray_by_id("main").set_tooltip("...")`、`app.register_global_shortcut(...)`。
+
 ### IPC 线协议（可与其它前端/宿主互通）
 
 | 方向 | 报文 |
@@ -415,13 +474,13 @@ macOS/Linux 后端（基准程序本身目前只在 Windows 构建）。
 ## 测试
 
 ```bash
-# 单元测试（27 个用例；Windows 158 条断言，macOS/Linux 159 条）
+# 单元测试（36 个用例；Windows 215 条断言，macOS/Linux 216 条）
 ctest --test-dir build --output-on-failure
 # 或直接运行
 ./build/tests/tauri_tests
 ```
 
-真实 WebView 端到端测试（创建窗口、加载内嵌页面、8 步命令/事件/窗口调用后退出）：
+真实 WebView 端到端测试（创建窗口、加载内嵌页面、11 步命令/事件/窗口/插件/菜单调用后退出）：
 
 ```bash
 # Linux（无桌面环境）
@@ -481,12 +540,20 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 
 ## 已知限制
 
-- **无菜单栏 / 系统托盘 / 自动更新 / 打包（NSIS、MSI、.app、deb）**。
+- **无自动更新 / 打包（NSIS、MSI、.app、deb）**：更新器需要 HTTP(S) 客户端与签名校验，
+  尚未实现；打包脚本仍在路线图中。
 - **无权限（capabilities）与 IPC 隔离**：Tauri v2 的 ACL 模型没有实现。
 - **`TAURI_COMMAND` 的语法是 C++ 版**：`TAURI_COMMAND(name, (type, arg), ...) { ... }`，
   不是逐字照搬 `#[tauri::command]`；返回值类型由 `auto` 推导，不能写 `-> T`。
 - **不兼容官方 `@tauri-apps/api` npm 包**：JS 侧提供的是本项目自带的、接口同名的
   `window.__TAURI__`；线协议见上文，必要时可自行适配。
+- **菜单/托盘/快捷键的平台差异**：
+  - 菜单是应用级（所有窗口共享），不支持窗口级菜单；Windows 上菜单项里的
+    accelerator 只在菜单里展示，真正的系统级热键请用 `global_shortcut` 注册。
+  - Linux 的全局快捷键尚未实现（X11/Wayland 差异大，后续用 X11 方案补齐）。
+  - Linux 托盘使用已弃用的 `GtkStatusIcon`；在 Wayland 下可能不显示，需要
+    AppIndicator/DBus 方案。
+  - 托盘点击事件在 macOS 上仅在没有菜单时触发（有菜单时点击弹出菜单）。
 - **平台差异**：
   - Windows 透明窗口为尽力实现（分层窗口 + WebView2 背景色），完全镂空仍需 DWM 定制；
     DevTools 关闭是 no-op（WebView2 未暴露关闭 API）。
@@ -499,10 +566,10 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 
 ## 路线图
 
-1. 插件体系示例：`fs` / `dialog` / `clipboard` / `shell`。
-2. 打包：Windows NSIS、macOS `.app`、Linux AppImage/deb。
+1. 打包：Windows NSIS、macOS `.app`、Linux AppImage/deb。
+2. 自动更新器（HTTP + 签名校验）与权限（capabilities）模型。
 3. 可选的 `@tauri-apps/api` 兼容层。
-4. 菜单栏、系统托盘、全局快捷键。
+4. Linux 全局快捷键（X11）与 AppIndicator 托盘。
 5. 把基准程序移植到 macOS/Linux 并接入 CI。
 
 ---
@@ -517,3 +584,4 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 API 设计、`tauri.conf.json` 字段与 IPC 命名参考并致敬
 [Tauri](https://github.com/tauri-apps/tauri)（MIT OR Apache-2.0）。
 本项目为独立实现，未复制 Tauri 的 Rust 源码。
+

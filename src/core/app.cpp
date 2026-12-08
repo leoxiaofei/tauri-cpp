@@ -5,6 +5,7 @@
 
 #include "tauri/app.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -109,6 +110,11 @@ struct Builder::Impl {
   std::vector<PluginRef> plugins;
   std::vector<std::pair<std::string, UriSchemeHandler>> uri_schemes;
   std::vector<std::function<void(StateManager&)>> state_initializers;
+  Menu menu;
+  std::function<void(AppHandle&, const std::string&)> menu_event_hook;
+  std::vector<TrayIconOptions> tray_options;
+  std::function<void(AppHandle&, const TrayIconEvent&)> tray_event_hook;
+  std::vector<std::pair<std::string, std::function<void()>>> global_shortcuts;
   std::string log_level = "info";
 };
 
@@ -154,6 +160,32 @@ Builder& Builder::register_uri_scheme_protocol(std::string scheme, UriSchemeHand
   return *this;
 }
 
+Builder& Builder::menu(Menu menu) {
+  impl_->menu = std::move(menu);
+  return *this;
+}
+
+Builder& Builder::on_menu_event(std::function<void(AppHandle&, const std::string&)> handler) {
+  impl_->menu_event_hook = std::move(handler);
+  return *this;
+}
+
+Builder& Builder::tray(TrayIconOptions options) {
+  impl_->tray_options.push_back(std::move(options));
+  return *this;
+}
+
+Builder& Builder::on_tray_icon_event(
+    std::function<void(AppHandle&, const TrayIconEvent&)> handler) {
+  impl_->tray_event_hook = std::move(handler);
+  return *this;
+}
+
+Builder& Builder::global_shortcut(std::string accelerator, std::function<void()> handler) {
+  impl_->global_shortcuts.emplace_back(std::move(accelerator), std::move(handler));
+  return *this;
+}
+
 Builder& Builder::log_level(std::string level) {
   impl_->log_level = std::move(level);
   return *this;
@@ -182,6 +214,11 @@ Result<App> Builder::build(const Context& context) {
   core->window_event_hooks = impl_->window_event_hooks;
   core->page_load_hooks = impl_->page_load_hooks;
   core->setup_hook = impl_->setup;
+  core->menu = impl_->menu;
+  core->menu_event_hook = impl_->menu_event_hook;
+  core->tray_options = impl_->tray_options;
+  core->tray_event_hook = impl_->tray_event_hook;
+  core->global_shortcuts = impl_->global_shortcuts;
   for (auto& [scheme, handler] : impl_->uri_schemes) {
     core->uri_scheme_protocols.emplace(std::move(scheme), std::move(handler));
   }
@@ -220,6 +257,7 @@ Result<App> Builder::build(const Context& context) {
   auto windows = core->create_configured_windows();
   if (!windows) return unexpected(windows.error());
 
+  core->install_app_ui();
   core->run_setup();
   logger()->info("tauri-cpp {} ready ({} window(s))", core->tauri_version,
                  core->config.app.windows.size());
@@ -359,4 +397,83 @@ const AssetResolver& AppHandle::assets() const {
   return core_ ? core_->assets : empty;
 }
 
+// ---------------------------------------------------------------------------
+// Menus, tray icons and global shortcuts
+// ---------------------------------------------------------------------------
+
+void AppHandle::set_menu(Menu menu) const {
+  if (!core_) return;
+  core_->menu = std::move(menu);
+  auto core = core_;
+  async_runtime::run_on_main_thread([core]() {
+    if (core->menu.empty()) {
+      detail::remove_app_menu();
+      return;
+    }
+    std::weak_ptr<detail::AppCore> weak = core;
+    auto result = detail::set_app_menu(core->menu, [weak](const std::string& id) {
+      if (auto locked = weak.lock()) locked->handle_menu_click(id);
+    });
+    if (!result) {
+      logger()->warn("failed to install the application menu: {}", result.error().message());
+    }
+    if (!core->menu_visible) detail::set_app_menu_visible(false);
+  });
+}
+
+void AppHandle::remove_menu() const {
+  if (!core_) return;
+  core_->menu = Menu();
+  auto core = core_;
+  async_runtime::run_on_main_thread([core]() { detail::remove_app_menu(); });
+}
+
+void AppHandle::show_menu() const {
+  if (!core_) return;
+  core_->menu_visible = true;
+  auto core = core_;
+  async_runtime::run_on_main_thread([core]() { detail::set_app_menu_visible(true); });
+}
+
+void AppHandle::hide_menu() const {
+  if (!core_) return;
+  core_->menu_visible = false;
+  auto core = core_;
+  async_runtime::run_on_main_thread([core]() { detail::set_app_menu_visible(false); });
+}
+
+TrayIcon AppHandle::tray_by_id(std::string_view id) const {
+  if (!core_) return {};
+  for (const auto& options : core_->tray_options) {
+    if (options.id == id) return TrayIcon(core_, options.id);
+  }
+  return {};
+}
+
+Result<void> AppHandle::register_global_shortcut(std::string accelerator,
+                                                 std::function<void()> handler) const {
+  if (!core_) return unexpected(Error::runtime("invalid application handle"));
+  auto result = detail::register_global_shortcut(accelerator, handler);
+  if (!result) return result;
+  core_->global_shortcuts.emplace_back(std::move(accelerator), std::move(handler));
+  return {};
+}
+
+bool AppHandle::unregister_global_shortcut(std::string_view accelerator) const {
+  if (!core_) return false;
+  auto result = detail::unregister_global_shortcut(std::string(accelerator));
+  if (!result) return false;
+  auto& shortcuts = core_->global_shortcuts;
+  shortcuts.erase(
+      std::remove_if(shortcuts.begin(), shortcuts.end(),
+                     [accelerator](const auto& entry) { return entry.first == accelerator; }),
+      shortcuts.end());
+  return true;
+}
+
+void AppHandle::unregister_all_global_shortcuts() const {
+  if (!core_) return;
+  detail::unregister_all_global_shortcuts();
+  core_->global_shortcuts.clear();
+}
 }  // namespace tauri

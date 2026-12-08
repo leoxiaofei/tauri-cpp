@@ -61,7 +61,7 @@ TAURI_ASYNC_COMMAND(slow_square, (int, value)) {
 TAURI_COMMAND(self_test_report, (tauri::AppHandle, app), (std::string, message)) {
   std::cout << "[self-test] " << message << std::endl;
   const int count = ++g_self_test_reports;
-  if (count >= 8) {
+  if (count >= 11) {
     app.exit(0);
   }
 }
@@ -92,7 +92,48 @@ int main(int argc, char** argv) {
   }
 
   tauri::Builder builder;
-  builder
+  tauri::Menu menu = tauri::Menu::with_items(
+      {tauri::MenuItem::submenu(
+           "App",
+           {tauri::MenuItem::normal("about", "About HelloTauri"), tauri::MenuItem::separator_item(),
+            tauri::MenuItem::normal("custom-action", "Custom Action", "CmdOrCtrl+K"),
+            tauri::MenuItem::separator_item(),
+            tauri::MenuItem::normal("quit", "Quit", "CmdOrCtrl+Q")}),
+       tauri::MenuItem::submenu(
+           "Edit",
+           {tauri::MenuItem::normal("undo", "Undo", "CmdOrCtrl+Z"),
+            tauri::MenuItem::normal("redo", "Redo", "CmdOrCtrl+Shift+Z"),
+            tauri::MenuItem::separator_item(), tauri::MenuItem::normal("cut", "Cut", "CmdOrCtrl+X"),
+            tauri::MenuItem::normal("copy", "Copy", "CmdOrCtrl+C"),
+            tauri::MenuItem::normal("paste", "Paste", "CmdOrCtrl+V")})});
+
+  tauri::TrayIconOptions tray;
+  tray.id = "main";
+  tray.tooltip = "HelloTauri (tauri-cpp)";
+  tray.menu = tauri::Menu::with_items({tauri::MenuItem::normal("tray-show", "Show window"),
+                                       tauri::MenuItem::normal("tray-hide", "Hide window"),
+                                       tauri::MenuItem::separator_item(),
+                                       tauri::MenuItem::normal("quit", "Quit")});
+
+  builder.menu(std::move(menu))
+      .on_menu_event([](tauri::AppHandle& app, const std::string& id) {
+        std::cout << "[menu] " << id << std::endl;
+        if (id == "about") {
+          app.emit("about-requested", std::string("HelloTauri 0.1.0"));
+        }
+      })
+      .tray(tray)
+      .on_tray_icon_event([](tauri::AppHandle& app, const tauri::TrayIconEvent& event) {
+        (void)app;
+        std::cout << "[tray] click" << std::endl;
+        (void)event;
+      })
+      .global_shortcut("CmdOrCtrl+Shift+T",
+                       [] { std::cout << "[shortcut] CmdOrCtrl+Shift+T pressed" << std::endl; })
+      .plugin(std::make_shared<tauri::plugins::FsPlugin>())
+      .plugin(std::make_shared<tauri::plugins::DialogPlugin>())
+      .plugin(std::make_shared<tauri::plugins::ClipboardPlugin>())
+      .plugin(std::make_shared<tauri::plugins::ShellPlugin>())
       .invoke_handler(
           tauri::generate_handler<greet, add_numbers, bump_counter, counter_value, window_info,
                                   slow_square, self_test_report, self_test_fail>())
@@ -106,7 +147,7 @@ int main(int argc, char** argv) {
           tauri::async_runtime::spawn([app]() {
             for (int attempt = 0; attempt < 100; ++attempt) {
               std::this_thread::sleep_for(std::chrono::milliseconds(250));
-              if (g_self_test_reports.load() >= 8) return;
+              if (g_self_test_reports.load() >= 11) return;
             }
             std::cerr << "[self-test] timed out waiting for the webview" << std::endl;
             app.exit(2);
@@ -159,6 +200,28 @@ int main(int argc, char** argv) {
               await window.__TAURI__.window.getCurrent().setTitle('Hello, Tauri C++ (self-test)');
               const title = await window.__TAURI__.window.getCurrent().title();
               await report('window title -> ' + title);
+
+              const fs = window.__TAURI__.fs;
+              await fs.writeTextFile('tauri-cpp-selftest.txt', 'fs plugin round trip', { baseDir: 'Temp' });
+              const fileText = await fs.readTextFile('tauri-cpp-selftest.txt', { baseDir: 'Temp' });
+              const listing = await fs.readDir('', { baseDir: 'Temp' });
+              await fs.remove('tauri-cpp-selftest.txt', { baseDir: 'Temp' });
+              await report('fs -> ' + fileText + ' (temp entries: ' + listing.length + ')');
+
+              const clipboard = window.__TAURI__.clipboard;
+              await clipboard.writeText('tauri-cpp clipboard round trip');
+              const clipboardText = await clipboard.readText();
+              await report('clipboard -> ' + clipboardText);
+
+              const menuEvent = new Promise((resolve) => {
+                window.__TAURI__.listen('menu', (event) => resolve(event.payload));
+              });
+              await window.__TAURI__.menu.click('custom-action');
+              const menuPayload = await Promise.race([
+                menuEvent,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('menu timeout')), 3000))
+              ]);
+              await report('menu -> ' + JSON.stringify(menuPayload));
             } catch (error) {
               await fail(String(error && error.message ? error.message : error));
             }

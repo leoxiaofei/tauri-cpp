@@ -6,12 +6,14 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "tauri/async.hpp"
 #include "tauri/detail/preprocessor.hpp"
@@ -35,13 +37,31 @@ struct CommandContext {
 
 using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseSender&);
 
-/// Registry of IPC commands.
+/// Registry of IPC commands. Keys are copied into stable storage, so commands
+/// can be registered from temporary strings (plugin merging does exactly that).
 class CommandRegistry {
  public:
   CommandRegistry() = default;
+  CommandRegistry(const CommandRegistry& other) { copy_from(other); }
+  CommandRegistry& operator=(const CommandRegistry& other) {
+    if (this != &other) {
+      clear();
+      copy_from(other);
+    }
+    return *this;
+  }
+  CommandRegistry(CommandRegistry&&) noexcept = default;
+  CommandRegistry& operator=(CommandRegistry&&) noexcept = default;
 
   void insert(std::string_view name, CommandInvoker invoker) {
-    commands_.insert_or_assign(name, invoker);
+    auto existing = commands_.find(name);
+    if (existing != commands_.end()) {
+      existing->second = invoker;
+      return;
+    }
+    auto owned = std::make_unique<std::string>(name);
+    commands_.emplace(std::string_view(*owned), invoker);
+    owned_keys_.push_back(std::move(owned));
   }
 
   /// Dispatches `command`. Returns false when the command is not registered.
@@ -59,16 +79,24 @@ class CommandRegistry {
 
   [[nodiscard]] std::size_t size() const noexcept { return commands_.size(); }
 
-  void clear() noexcept { commands_.clear(); }
+  void clear() noexcept {
+    commands_.clear();
+    owned_keys_.clear();
+  }
 
   [[nodiscard]] const std::unordered_map<std::string_view, CommandInvoker>& entries() const {
     return commands_;
   }
 
  private:
-  // Keys are string literals emitted by the macros, so `string_view` is stable
-  // and lookups never allocate.
+  void copy_from(const CommandRegistry& other) {
+    for (const auto& [name, invoker] : other.commands_) insert(name, invoker);
+  }
+
+  // `owned_keys_` owns the key storage; the map only keeps views into it, so
+  // command dispatch performs no allocation.
   std::unordered_map<std::string_view, CommandInvoker> commands_;
+  std::vector<std::unique_ptr<std::string>> owned_keys_;
 };
 
 namespace detail {
@@ -149,6 +177,31 @@ CommandRegistry generate_handler() {
   CommandRegistry registry;
   (registry.insert(Commands::command_name, &detail::command_thunk<Commands>), ...);
   return registry;
+}
+
+namespace detail {
+
+template <auto Function>
+void registered_command_entry(CommandContext& context, const JsonRef& arguments,
+                              const ResponseSender& sender) {
+  try {
+    run_and_send([&]() -> decltype(auto) { return Function(context, arguments); }, sender);
+  } catch (const std::exception& error) {
+    sender.send(Response::err(InvokeError::from_error(error)));
+  }
+}
+
+}  // namespace detail
+
+/// Registers a plain function as an IPC command. This is the building block
+/// used by plugins; the function receives the command context and the raw
+/// arguments and may return any codec-supported value.
+///
+///   tauri::Result<std::string> read_file(tauri::CommandContext&, const JsonRef&);
+///   tauri::register_command<read_file>(registry, "read_file");
+template <auto Function>
+void register_command(CommandRegistry& registry, std::string_view name) {
+  registry.insert(name, &detail::registered_command_entry<Function>);
 }
 
 }  // namespace tauri

@@ -28,16 +28,25 @@ set(TAURI_CORE_SOURCES
     core/window.cpp
     core/webview.cpp
     core/webview_window.cpp
-    core/scripts.cpp)
+    core/scripts.cpp
+    core/menu.cpp
+    core/tray.cpp
+    plugins/util.cpp
+    plugins/fs.cpp
+    plugins/dialog.cpp
+    plugins/clipboard.cpp
+    plugins/shell.cpp)
 
 if(WIN32)
-  set(TAURI_PLATFORM_SOURCES runtime/win32/runtime.cpp core/path_win32.cpp)
+  set(TAURI_PLATFORM_SOURCES runtime/win32/runtime.cpp runtime/win32/ui.cpp
+                              core/path_win32.cpp)
   set(TAURI_RUNTIME_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win32")
 elseif(APPLE)
   set(TAURI_PLATFORM_SOURCES runtime/macos/runtime.mm core/path_posix.cpp)
   set(TAURI_RUNTIME_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/macos")
 elseif(UNIX)
-  set(TAURI_PLATFORM_SOURCES runtime/linux/runtime.cpp core/path_posix.cpp)
+  set(TAURI_PLATFORM_SOURCES runtime/linux/runtime.cpp runtime/linux/ui.cpp
+                              core/path_posix.cpp)
   set(TAURI_RUNTIME_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/linux")
 else()
   message(FATAL_ERROR "Unsupported platform for the tauri-cpp runtime")
@@ -67,7 +76,7 @@ elseif(APPLE)
   target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=0
                                     PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
   target_link_libraries(tauri PRIVATE "-framework Cocoa" "-framework WebKit"
-                                      "-framework QuartzCore" "-framework UniformTypeIdentifiers")
+                                      "-framework QuartzCore" "-framework UniformTypeIdentifiers" "-framework Carbon")
   set_source_files_properties(runtime/macos/runtime.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
 else()
@@ -76,4 +85,9 @@ else()
   target_link_libraries(tauri PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK)
   set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
 endif()
+
+
+
+
+
 

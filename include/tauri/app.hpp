@@ -19,9 +19,11 @@
 #include "tauri/config.hpp"
 #include "tauri/error.hpp"
 #include "tauri/event.hpp"
+#include "tauri/menu.hpp"
 #include "tauri/path.hpp"
 #include "tauri/plugin.hpp"
 #include "tauri/state.hpp"
+#include "tauri/tray.hpp"
 #include "tauri/webview_window.hpp"
 
 namespace tauri {
@@ -160,6 +162,22 @@ class AppHandle {
   /// Runs a function on the main (UI) thread.
   void run_on_main_thread(std::function<void()> task) const;
 
+  /// Replaces the application menu bar (`Menu::default_app_menu()` for the
+  /// platform default).
+  void set_menu(Menu menu) const;
+  void remove_menu() const;
+  void show_menu() const;
+  void hide_menu() const;
+
+  /// Looks up a tray icon by id.
+  [[nodiscard]] TrayIcon tray_by_id(std::string_view id) const;
+
+  /// Registers/unregisters a system-wide shortcut at runtime.
+  [[nodiscard]] Result<void> register_global_shortcut(std::string accelerator,
+                                                      std::function<void()> handler) const;
+  [[nodiscard]] bool unregister_global_shortcut(std::string_view accelerator) const;
+  void unregister_all_global_shortcuts() const;
+
   /// Requests application exit.
   void exit(int exit_code = 0) const;
   /// Restarts the application process.
@@ -234,6 +252,16 @@ class Builder {
   }
   /// Registers a custom URI scheme handler.
   Builder& register_uri_scheme_protocol(std::string scheme, UriSchemeHandler handler);
+  /// Sets the application menu bar.
+  Builder& menu(Menu menu);
+  /// Called when a menu entry is activated (after the built-in actions).
+  Builder& on_menu_event(std::function<void(AppHandle&, const std::string&)> handler);
+  /// Adds a system tray icon.
+  Builder& tray(TrayIconOptions options);
+  /// Called for tray icon clicks.
+  Builder& on_tray_icon_event(std::function<void(AppHandle&, const TrayIconEvent&)> handler);
+  /// Registers a system-wide keyboard shortcut (e.g. `"CmdOrCtrl+Shift+T"`).
+  Builder& global_shortcut(std::string accelerator, std::function<void()> handler);
   /// Sets the logging level (`trace`, `debug`, `info`, `warn`, `error`).
   Builder& log_level(std::string level);
 

@@ -304,6 +304,13 @@ void app_exit(CommandContext& ctx, const JsonRef& args) {
 
 void app_restart(CommandContext& ctx, const JsonRef&) { ctx.app->restart(); }
 
+void menu_click(CommandContext& ctx, const JsonRef& args) {
+  if (ctx.app == nullptr) throw Error::runtime("AppHandle is not available");
+  const JsonRef id = args.require("id");
+  if (!id.is_string()) throw Error::invalid_args("`id` must be a string");
+  ctx.app->core()->handle_menu_click(std::string(id.str()));
+}
+
 bool parse_base_directory(std::string_view name, BaseDirectory& out) {
   static const std::unordered_map<std::string_view, BaseDirectory> kDirectories = {
       {"Audio", BaseDirectory::Audio},
@@ -403,7 +410,7 @@ void command_entry(CommandContext& ctx, const JsonRef& args, const ResponseSende
 
 template <auto Function>
 void add_command(CommandRegistry& registry, std::string_view name) {
-  registry.insert(name, &command_entry<Function>);
+  register_command<Function>(registry, name);
 }
 
 }  // namespace
@@ -492,6 +499,7 @@ void AppCore::register_builtin_commands() {
   add_command<event_unlisten>(commands, "plugin:event|unlisten");
   add_command<event_emit>(commands, "plugin:event|emit");
   add_command<event_emit_to>(commands, "plugin:event|emit_to");
+  add_command<menu_click>(commands, "plugin:menu|click");
 }
 
 void AppCore::install_default_scripts() {
@@ -745,4 +753,133 @@ std::string asset_origin(const Config& config) {
   return "https://tauri.localhost/";
 }
 
+// ---------------------------------------------------------------------------
+// Application UI: menu bar, tray icons and global shortcuts
+// ---------------------------------------------------------------------------
+
+std::shared_ptr<WebviewCore> AppCore::active_webview() const {
+  std::lock_guard<std::mutex> lock(mutex);
+  for (const auto& [label, webview] : webviews) {
+    (void)label;
+    if (webview && webview->alive.load()) return webview;
+  }
+  return nullptr;
+}
+
+void AppCore::install_app_ui() {
+  std::weak_ptr<AppCore> weak = shared_from_this();
+  if (!menu.empty()) {
+    auto result = set_app_menu(menu, [weak](const std::string& id) {
+      if (auto core = weak.lock()) core->handle_menu_click(id);
+    });
+    if (!result) {
+      logger()->warn("failed to install the application menu: {}", result.error().message());
+    } else if (!menu_visible) {
+      set_app_menu_visible(false);
+    }
+  }
+
+  for (const auto& options : tray_options) {
+    TrayCreateOptions create;
+    create.id = options.id;
+    create.tooltip = options.tooltip;
+    create.icon = options.icon;
+    create.menu = options.menu;
+    auto result = create_tray(
+        create,
+        [weak](const std::string& id) {
+          if (auto core = weak.lock()) core->handle_menu_click(id);
+        },
+        [weak](int kind, double x, double y) {
+          if (auto core = weak.lock()) core->handle_tray_click(kind, x, y);
+        });
+    if (!result) {
+      logger()->warn("failed to create tray icon `{}`: {}", options.id, result.error().message());
+    }
+  }
+
+  for (const auto& [accelerator, handler] : global_shortcuts) {
+    auto result = register_global_shortcut(accelerator, handler);
+    if (!result) {
+      logger()->warn("failed to register global shortcut `{}`: {}", accelerator,
+                     result.error().message());
+    }
+  }
+}
+
+void AppCore::handle_menu_click(const std::string& id) {
+  if (id == "quit") {
+    request_exit(0);
+  } else if (id == "close" || id == "minimize") {
+    if (auto webview = active_webview()) {
+      if (id == "close") {
+        webview->window->request_close();
+      } else {
+        webview->window->set_minimized(true);
+      }
+    }
+  } else if (id == "undo" || id == "redo" || id == "cut" || id == "copy" || id == "paste" ||
+             id == "select_all") {
+    if (auto webview = active_webview()) {
+      const std::string command = id == "select_all" ? "selectAll" : id;
+      webview->eval("document.execCommand('" + command + "')");
+    }
+  }
+
+  AppHandle handle = this->handle();
+  if (menu_event_hook) {
+    try {
+      menu_event_hook(handle, id);
+    } catch (const std::exception& error) {
+      logger()->error("menu event handler failed: {}", error.what());
+    }
+  }
+
+  JsonWriter writer;
+  writer.begin_object();
+  writer.key("id").string(id);
+  writer.key("source").string("menu");
+  writer.end_object();
+  emit_event(EmitArgs("menu", writer.dump()), EventTarget::any());
+}
+
+void AppCore::handle_tray_click(int kind, double x, double y) {
+  TrayIconEvent event;
+  switch (kind) {
+    case 1: event.kind = TrayIconEvent::Kind::DoubleClick; break;
+    case 2: event.kind = TrayIconEvent::Kind::RightClick; break;
+    case 3: event.kind = TrayIconEvent::Kind::Enter; break;
+    case 4: event.kind = TrayIconEvent::Kind::Move; break;
+    case 5: event.kind = TrayIconEvent::Kind::Leave; break;
+    default: event.kind = TrayIconEvent::Kind::Click; break;
+  }
+  event.x = x;
+  event.y = y;
+
+  AppHandle handle = this->handle();
+  if (tray_event_hook) {
+    try {
+      tray_event_hook(handle, event);
+    } catch (const std::exception& error) {
+      logger()->error("tray event handler failed: {}", error.what());
+    }
+  }
+
+  const char* kind_name = "click";
+  switch (event.kind) {
+    case TrayIconEvent::Kind::DoubleClick: kind_name = "double-click"; break;
+    case TrayIconEvent::Kind::RightClick: kind_name = "right-click"; break;
+    case TrayIconEvent::Kind::Enter: kind_name = "enter"; break;
+    case TrayIconEvent::Kind::Move: kind_name = "move"; break;
+    case TrayIconEvent::Kind::Leave: kind_name = "leave"; break;
+    default: break;
+  }
+  JsonWriter writer;
+  writer.begin_object();
+  writer.key("kind").string(kind_name);
+  writer.key("x").real(x);
+  writer.key("y").real(y);
+  writer.end_object();
+  emit_event(EmitArgs("tray", writer.dump()), EventTarget::any());
+}
 }  // namespace tauri::detail

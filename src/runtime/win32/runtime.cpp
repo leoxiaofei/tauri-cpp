@@ -6,8 +6,10 @@
 #include "runtime.hpp"
 
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <shobjidl.h>
 #include <spdlog/spdlog.h>
 #include <wrl.h>
 
@@ -22,6 +24,7 @@
 #include "../../core/internal.hpp"
 #include "tauri/async.hpp"
 #include "tauri/log.hpp"
+#include "ui.hpp"
 #include "utf.hpp"
 
 using Microsoft::WRL::Callback;
@@ -305,6 +308,8 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
   if (hwnd_ == nullptr) {
     return unexpected(Error::window("failed to create a native window"));
   }
+  register_window_for_ui(hwnd_);
+  apply_menu_to_window(hwnd_);
 
   resizable_ = options.resizable;
   decorations_ = options.decorations;
@@ -663,6 +668,7 @@ LRESULT WindowImpl::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_CLOSE: request_close(); return 0;
     case WM_DESTROY: {
+      unregister_window_for_ui(hwnd_);
       webview_ = nullptr;
       if (owner_ != nullptr) {
         WindowEvent event;
@@ -1159,6 +1165,248 @@ void WebViewHost::flush_pending_scripts() {
     scripts.swap(owner_->pending_scripts);
   }
   for (const auto& script : scripts) impl_->eval(script);
+}
+
+// ---------------------------------------------------------------------------
+// Native dialogs, clipboard and shell
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::vector<std::pair<std::wstring, std::wstring>> parse_filter_spec(const std::string& filters) {
+  std::vector<std::pair<std::wstring, std::wstring>> result;
+  std::size_t start = 0;
+  while (start <= filters.size()) {
+    const std::size_t end = filters.find(';', start);
+    const std::string part =
+        filters.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    if (!part.empty()) {
+      const std::size_t colon = part.find(':');
+      const std::string name = colon == std::string::npos ? part : part.substr(0, colon);
+      const std::string extensions =
+          colon == std::string::npos ? std::string() : part.substr(colon + 1);
+      std::wstring patterns;
+      std::size_t extension_start = 0;
+      while (extension_start <= extensions.size()) {
+        const std::size_t extension_end = extensions.find(',', extension_start);
+        std::string extension = extensions.substr(
+            extension_start, extension_end == std::string::npos ? std::string::npos
+                                                                : extension_end - extension_start);
+        if (!extension.empty()) {
+          const std::size_t dot = extension.find('.');
+          if (dot == 0 && extension.size() > 1) extension.erase(0, 1);
+          if (!patterns.empty()) patterns += L';';
+          patterns += L"*.";
+          patterns += utf8_to_wide(extension);
+        }
+        if (extension_end == std::string::npos) break;
+        extension_start = extension_end + 1;
+      }
+      if (patterns.empty()) patterns = L"*.*";
+      result.emplace_back(utf8_to_wide(name.empty() ? "Files" : name), std::move(patterns));
+    }
+    if (end == std::string::npos) break;
+    start = end + 1;
+  }
+  return result;
+}
+
+void apply_dialog_defaults(IFileDialog* dialog, const FileDialogOptions& options) {
+  if (!options.title.empty()) dialog->SetTitle(utf8_to_wide(options.title).c_str());
+  if (options.default_path.empty()) return;
+  const std::filesystem::path path(utf8_to_wide(options.default_path));
+  const std::wstring folder = path.parent_path().wstring();
+  if (!folder.empty()) {
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&item))) &&
+        item != nullptr) {
+      dialog->SetFolder(item);
+      item->Release();
+    }
+  }
+  if (!options.directory && path.has_filename()) {
+    dialog->SetFileName(path.filename().c_str());
+  }
+}
+
+void apply_dialog_filters(IFileDialog* dialog, const FileDialogOptions& options,
+                          std::vector<std::wstring>& names, std::vector<std::wstring>& patterns) {
+  if (options.filters.empty()) return;
+  auto parsed = parse_filter_spec(options.filters);
+  if (parsed.empty()) return;
+  names.reserve(parsed.size());
+  patterns.reserve(parsed.size());
+  for (const auto& [name, pattern] : parsed) {
+    names.push_back(name);
+    patterns.push_back(pattern);
+  }
+  std::vector<COMDLG_FILTERSPEC> specs;
+  specs.reserve(parsed.size());
+  for (std::size_t index = 0; index < parsed.size(); ++index) {
+    specs.push_back(COMDLG_FILTERSPEC{names[index].c_str(), patterns[index].c_str()});
+  }
+  dialog->SetFileTypes(static_cast<UINT>(specs.size()), specs.data());
+}
+
+}  // namespace
+
+Result<FileDialogResult> dialog_open(const FileDialogOptions& options) {
+  IFileOpenDialog* dialog = nullptr;
+  HRESULT hr =
+      CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+  if (FAILED(hr) || dialog == nullptr) {
+    return unexpected(Error::runtime("failed to create the native open dialog"));
+  }
+
+  DWORD flags = 0;
+  dialog->GetOptions(&flags);
+  flags |= FOS_FORCEFILESYSTEM;
+  if (options.directory) flags |= FOS_PICKFOLDERS;
+  if (options.multiple) flags |= FOS_ALLOWMULTISELECT;
+  dialog->SetOptions(flags);
+
+  apply_dialog_defaults(dialog, options);
+  std::vector<std::wstring> names;
+  std::vector<std::wstring> patterns;
+  apply_dialog_filters(dialog, options, names, patterns);
+
+  hr = dialog->Show(nullptr);
+  if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+    dialog->Release();
+    return FileDialogResult{};
+  }
+  if (FAILED(hr)) {
+    dialog->Release();
+    return unexpected(Error::runtime("the native open dialog failed"));
+  }
+
+  FileDialogResult result;
+  IShellItemArray* items = nullptr;
+  if (SUCCEEDED(dialog->GetResults(&items)) && items != nullptr) {
+    DWORD count = 0;
+    items->GetCount(&count);
+    for (DWORD index = 0; index < count; ++index) {
+      IShellItem* item = nullptr;
+      if (SUCCEEDED(items->GetItemAt(index, &item)) && item != nullptr) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+          result.paths.push_back(wide_to_utf8(path));
+          CoTaskMemFree(path);
+        }
+        item->Release();
+      }
+    }
+    items->Release();
+  }
+  dialog->Release();
+  return result;
+}
+
+Result<std::string> dialog_save(const FileDialogOptions& options) {
+  IFileSaveDialog* dialog = nullptr;
+  HRESULT hr =
+      CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+  if (FAILED(hr) || dialog == nullptr) {
+    return unexpected(Error::runtime("failed to create the native save dialog"));
+  }
+
+  DWORD flags = 0;
+  dialog->GetOptions(&flags);
+  flags |= FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT;
+  dialog->SetOptions(flags);
+
+  apply_dialog_defaults(dialog, options);
+  std::vector<std::wstring> names;
+  std::vector<std::wstring> patterns;
+  apply_dialog_filters(dialog, options, names, patterns);
+
+  hr = dialog->Show(nullptr);
+  if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+    dialog->Release();
+    return std::string();
+  }
+  if (FAILED(hr)) {
+    dialog->Release();
+    return unexpected(Error::runtime("the native save dialog failed"));
+  }
+
+  std::string result;
+  IShellItem* item = nullptr;
+  if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+    PWSTR path = nullptr;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+      result = wide_to_utf8(path);
+      CoTaskMemFree(path);
+    }
+    item->Release();
+  }
+  dialog->Release();
+  return result;
+}
+
+Result<void> dialog_message(const std::string& title, const std::string& message,
+                            const std::string& kind) {
+  UINT type = MB_OK | MB_SETFOREGROUND;
+  if (kind == "warning") {
+    type |= MB_ICONWARNING;
+  } else if (kind == "error") {
+    type |= MB_ICONERROR;
+  } else {
+    type |= MB_ICONINFORMATION;
+  }
+  MessageBoxW(nullptr, utf8_to_wide(message).c_str(), utf8_to_wide(title).c_str(), type);
+  return {};
+}
+
+Result<std::string> clipboard_read_text() {
+  if (!OpenClipboard(nullptr)) {
+    return unexpected(Error::runtime("cannot open the clipboard"));
+  }
+  std::string result;
+  if (HANDLE handle = GetClipboardData(CF_UNICODETEXT); handle != nullptr) {
+    if (auto* text = static_cast<const wchar_t*>(GlobalLock(handle)); text != nullptr) {
+      result = wide_to_utf8(text);
+      GlobalUnlock(handle);
+    }
+  }
+  CloseClipboard();
+  return result;
+}
+
+Result<void> clipboard_write_text(const std::string& text) {
+  if (!OpenClipboard(nullptr)) {
+    return unexpected(Error::runtime("cannot open the clipboard"));
+  }
+  EmptyClipboard();
+  const std::wstring wide = utf8_to_wide(text);
+  const SIZE_T bytes = (wide.size() + 1) * sizeof(wchar_t);
+  HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (handle == nullptr) {
+    CloseClipboard();
+    return unexpected(Error::runtime("cannot allocate clipboard memory"));
+  }
+  if (auto* buffer = static_cast<wchar_t*>(GlobalLock(handle)); buffer != nullptr) {
+    std::memcpy(buffer, wide.c_str(), bytes);
+    GlobalUnlock(handle);
+  }
+  if (SetClipboardData(CF_UNICODETEXT, handle) == nullptr) {
+    GlobalFree(handle);
+    CloseClipboard();
+    return unexpected(Error::runtime("cannot set the clipboard data"));
+  }
+  CloseClipboard();
+  return {};
+}
+
+bool clipboard_has_text() { return IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE; }
+
+Result<void> shell_open(const std::string& target) {
+  const HINSTANCE result = ShellExecuteW(nullptr, L"open", utf8_to_wide(target).c_str(), nullptr,
+                                         nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(result) <= 32) {
+    return unexpected(Error::io("failed to open `" + target + "`"));
+  }
+  return {};
 }
 
 }  // namespace tauri::detail

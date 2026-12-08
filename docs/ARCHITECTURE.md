@@ -285,3 +285,50 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
 
 `assets.hpp` 的 `kDefaultAssetOrigin`、`path::PathResolver`、`AppHandle::restart`
 等公共行为已按平台抽象，应用代码无需 `#ifdef`。
+
+---
+
+## 11. 内置插件与原生 UI
+
+### 11.1 插件
+
+`tauri::Plugin` 的实现位于 `src/plugins/`，通过 `Builder::plugin()` 注册。
+命令注册使用公共辅助 `tauri::register_command<Fn>(registry, "name")`，
+`Builder::build()` 统一加 `plugin:<name>|` 前缀（命令名已含 `|` 时原样保留）。
+
+| 插件 | 命令（`plugin:<name>|` 之后） | 实现 |
+| --- | --- | --- |
+| `fs` | `read_text_file`、`write_text_file`、`read_binary_file`、`write_binary_file`、`exists`、`mkdir`、`remove`、`read_dir`、`rename`、`copy`、`metadata`、`canonicalize` | `std::filesystem`，路径经 UTF-8 与平台路径互转 |
+| `dialog` | `open`、`save`、`message` | 平台原生对话框（IFileOpenDialog/NSOpenPanel/GtkFileChooserDialog） |
+| `clipboard` | `read_text`、`write_text`、`has_text` | Win32 Clipboard / NSPasteboard / GtkClipboard |
+| `shell` | `open` | ShellExecuteEx / NSWorkspace / gtk_show_uri_on_window |
+
+路径参数支持 `baseDir`（`AppConfig`、`AppData`、`Temp`、`Resource`、`Home` 等），
+由 `path::PathResolver` 解析；未提供时按普通路径处理（相对路径基于当前工作目录）。
+当前没有 Tauri v2 的 capability/scope 限制，文件系统访问范围由应用自行约束。
+
+### 11.2 菜单栏、托盘与全局快捷键
+
+`runtime_common.hpp` 声明了一组 UI 接口，三个后端各自实现：
+
+```text
+set_app_menu(Menu, callback) / remove_app_menu() / set_app_menu_visible(bool)
+create_tray(TrayCreateOptions, menu_callback, click_callback) / remove_tray / set_tray_* / tray_is_visible
+register_global_shortcut(accelerator, handler) / unregister_global_shortcut / unregister_all_global_shortcuts
+```
+
+| 能力 | Windows (`ui.cpp`) | macOS (`runtime.mm`) | Linux (`ui.cpp`) |
+| --- | --- | --- | --- |
+| 菜单栏 | 每窗口 `SetMenu` + `WM_COMMAND` | `NSApp.mainMenu` + `NSMenuItem` target/action | `GtkMenuBar` 插入窗口 GtkBox |
+| 菜单事件 | 命令 id → `MenuId` 映射 | `representedObject` 存 id | `g_signal_connect_data` 携带 id |
+| 托盘 | `Shell_NotifyIcon` + 隐藏消息窗口 | `NSStatusItem` + `NSMenu` | `GtkStatusIcon`（已弃用） |
+| 托盘菜单 | `TrackPopupMenu(TPM_RETURNCMD)` | `statusItem.menu` | `gtk_menu_popup_at_pointer` |
+| 全局快捷键 | `RegisterHotKey` + `WM_HOTKEY` | Carbon `RegisterEventHotKey` | 暂不支持 |
+| 加速键文本 | `Menu` 中展示 `\tCtrl+X` | `keyEquivalent` + modifier mask | 菜单标签后追加文本 |
+
+菜单点击统一进入 `AppCore::handle_menu_click`：先执行内置动作
+（`quit`/`close`/`minimize`/`undo`/`redo`/`cut`/`copy`/`paste`/`select_all`），
+再调用用户的 `on_menu_event`，最后向 JS 广播 `menu` 事件
+（`{"id": ..., "source": "menu"}`）。托盘点击广播 `tray` 事件。
+
+`plugin:menu|click` 命令直接调用同一条路径，便于前端或自动化测试触发菜单动作。

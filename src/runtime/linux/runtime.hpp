@@ -94,6 +94,9 @@ class WindowImpl {
   void set_webview(WebViewHost* host) noexcept { webview_ = host; }
   void set_webview_bounds();
 
+  /// GtkBox that hosts the menu bar and the web view.
+  [[nodiscard]] void* content_container() const noexcept;
+
   /// Signal entry points.
   void notify_resized();
   void notify_moved();

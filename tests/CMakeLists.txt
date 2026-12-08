@@ -1,4 +1,11 @@
-add_executable(tauri_tests test_main.cpp test_json.cpp test_core.cpp test_assets.cpp test_path.cpp)
+add_executable(tauri_tests
+  test_main.cpp
+  test_json.cpp
+  test_core.cpp
+  test_assets.cpp
+  test_path.cpp
+  test_plugins.cpp
+  test_menu.cpp)
 target_link_libraries(tauri_tests PRIVATE tauri tauri_doctest)
 target_include_directories(tauri_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 # Modern MSVC STL conflicts with doctest's hand rolled <ostream> declarations.
@@ -25,3 +32,5 @@ if(TAURI_ENABLE_GUI_TESTS AND TARGET HelloTauri)
     WORKING_DIRECTORY $<TARGET_FILE_DIR:HelloTauri>)
   set_tests_properties(hello_selftest PROPERTIES TIMEOUT 90 LABELS "gui")
 endif()
+
+

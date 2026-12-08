@@ -5,6 +5,7 @@
 
 #include "runtime.hpp"
 
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -1032,6 +1034,626 @@ void WebViewHost::flush_pending_scripts() {
     scripts.swap(owner_->pending_scripts);
   }
   for (const auto& script : scripts) eval(script);
+}
+
+// ---------------------------------------------------------------------------
+// Native dialogs, clipboard and shell
+// ---------------------------------------------------------------------------
+
+namespace {
+
+NSArray<NSString*>* allowed_file_types(const FileDialogOptions& options) {
+  NSMutableArray<NSString*>* types = [NSMutableArray array];
+  for (const auto& filter : parse_dialog_filters(options.filters)) {
+    for (const auto& extension : filter.extensions) {
+      [types addObject:to_nsstring(extension)];
+    }
+  }
+  return types;
+}
+
+bool main_thread() { return [NSThread isMainThread] ? true : false; }
+
+}  // namespace
+
+Result<FileDialogResult> dialog_open(const FileDialogOptions& options) {
+  if (!main_thread()) {
+    return unexpected(Error::runtime("native dialogs must run on the main thread"));
+  }
+  @autoreleasepool {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = options.directory ? NO : YES;
+    panel.canChooseDirectories = options.directory ? YES : NO;
+    panel.allowsMultipleSelection = options.multiple ? YES : NO;
+    if (!options.title.empty()) panel.title = to_nsstring(options.title);
+    if (!options.default_path.empty()) {
+      panel.directoryURL = [NSURL fileURLWithPath:to_nsstring(options.default_path)];
+    }
+    NSArray<NSString*>* types = allowed_file_types(options);
+    if (types.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      panel.allowedFileTypes = types;
+#pragma clang diagnostic pop
+    }
+    FileDialogResult result;
+    if ([panel runModal] == NSModalResponseOK) {
+      for (NSURL* url in panel.URLs) {
+        result.paths.push_back(from_nsstring(url.path));
+      }
+    }
+    return result;
+  }
+}
+
+Result<std::string> dialog_save(const FileDialogOptions& options) {
+  if (!main_thread()) {
+    return unexpected(Error::runtime("native dialogs must run on the main thread"));
+  }
+  @autoreleasepool {
+    NSSavePanel* panel = [NSSavePanel savePanel];
+    if (!options.title.empty()) panel.title = to_nsstring(options.title);
+    if (!options.default_path.empty()) {
+      const std::string path = options.default_path;
+      const auto slash = path.find_last_of("/\\");
+      const std::string directory =
+          slash == std::string::npos ? std::string() : path.substr(0, slash);
+      const std::string file = slash == std::string::npos ? path : path.substr(slash + 1);
+      if (!directory.empty()) {
+        panel.directoryURL = [NSURL fileURLWithPath:to_nsstring(directory)];
+      }
+      if (!file.empty()) panel.nameFieldStringValue = to_nsstring(file);
+    }
+    NSArray<NSString*>* types = allowed_file_types(options);
+    if (types.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      panel.allowedFileTypes = types;
+#pragma clang diagnostic pop
+    }
+    if ([panel runModal] == NSModalResponseOK && panel.URL != nil) {
+      return from_nsstring(panel.URL.path);
+    }
+    return std::string();
+  }
+}
+
+Result<void> dialog_message(const std::string& title, const std::string& message,
+                            const std::string& kind) {
+  if (!main_thread()) {
+    return unexpected(Error::runtime("native dialogs must run on the main thread"));
+  }
+  @autoreleasepool {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = title.empty() ? @"tauri-cpp" : to_nsstring(title);
+    alert.informativeText = to_nsstring(message);
+    if (kind == "warning") {
+      alert.alertStyle = NSAlertStyleWarning;
+    } else if (kind == "error") {
+      alert.alertStyle = NSAlertStyleCritical;
+    } else {
+      alert.alertStyle = NSAlertStyleInformational;
+    }
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+  }
+  return {};
+}
+
+Result<std::string> clipboard_read_text() {
+  @autoreleasepool {
+    NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    NSString* text = [pasteboard stringForType:NSPasteboardTypeString];
+    return text != nil ? from_nsstring(text) : std::string();
+  }
+}
+
+Result<void> clipboard_write_text(const std::string& text) {
+  @autoreleasepool {
+    NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    [pasteboard clearContents];
+    [pasteboard setString:to_nsstring(text) forType:NSPasteboardTypeString];
+  }
+  return {};
+}
+
+bool clipboard_has_text() {
+  @autoreleasepool {
+    NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    return [pasteboard availableTypeFromArray:@[ NSPasteboardTypeString ]] != nil;
+  }
+}
+
+Result<void> shell_open(const std::string& target) {
+  @autoreleasepool {
+    NSURL* url = nil;
+    if (target.find("://") != std::string::npos) {
+      url = [NSURL URLWithString:to_nsstring(target)];
+    }
+    if (url == nil) url = [NSURL fileURLWithPath:to_nsstring(target)];
+    if (url == nil || ![[NSWorkspace sharedWorkspace] openURL:url]) {
+      return unexpected(Error::io("failed to open `" + target + "`"));
+    }
+  }
+  return {};
+}
+}  // namespace tauri::detail
+// Application menu bar, tray icons and global shortcuts
+// ---------------------------------------------------------------------------
+
+@interface TauriMenuTarget : NSObject {
+ @public
+  tauri::detail::MenuClickCallback callback;
+}
+- (void)menuItemSelected:(id)sender;
+@end
+
+@implementation TauriMenuTarget
+- (void)menuItemSelected:(id)sender {
+  if (!callback) return;
+  NSMenuItem* item = (NSMenuItem*)sender;
+  NSString* identifier = [item.representedObject isKindOfClass:[NSString class]]
+                             ? (NSString*)item.representedObject
+                             : nil;
+  if (identifier == nil) return;
+  callback(tauri::detail::from_nsstring(identifier));
+}
+@end
+
+namespace tauri::detail {
+
+namespace {
+
+struct MacMenuState {
+  std::mutex mutex;
+  __strong NSMenu* menu = nil;
+  __strong TauriMenuTarget* target = nil;
+  bool installed = false;
+  bool visible = true;
+};
+
+MacMenuState& mac_menu_state() {
+  static MacMenuState state;
+  return state;
+}
+
+struct MacTrayState {
+  __strong NSStatusItem* item = nil;
+  __strong TauriMenuTarget* target = nil;
+  __strong NSMenu* menu = nil;
+  bool visible = true;
+};
+
+std::unordered_map<std::string, std::unique_ptr<MacTrayState>>& mac_trays() {
+  static std::unordered_map<std::string, std::unique_ptr<MacTrayState>> trays;
+  return trays;
+}
+
+std::mutex& mac_trays_mutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+NSString* menu_key_equivalent(const Accelerator& accelerator) {
+  const std::string& key = accelerator.key;
+  if (key.size() == 1) {
+    return [to_nsstring(key) lowercaseString];
+  }
+  if (key.size() >= 2 && key.front() == 'F') {
+    const int number = std::atoi(key.c_str() + 1);
+    if (number >= 1 && number <= 24) {
+      const unichar character = static_cast<unichar>(NSF1FunctionKey + number - 1);
+      return [NSString stringWithCharacters:&character length:1];
+    }
+  }
+  static const std::unordered_map<std::string, unichar> kSpecial = {
+      {"Enter", NSCarriageReturnCharacter},
+      {"Escape", 0x1B},
+      {"Space", ' '},
+      {"Tab", 0x09},
+      {"Backspace", 0x08},
+      {"Delete", NSDeleteCharacter},
+      {"Left", NSLeftArrowFunctionKey},
+      {"Right", NSRightArrowFunctionKey},
+      {"Up", NSUpArrowFunctionKey},
+      {"Down", NSDownArrowFunctionKey},
+      {"Home", NSHomeFunctionKey},
+      {"End", NSEndFunctionKey},
+      {"PageUp", NSPageUpFunctionKey},
+      {"PageDown", NSPageDownFunctionKey},
+      {"Comma", ','},
+      {"Period", '.'},
+      {"Slash", '/'},
+      {"Semicolon", ';'},
+      {"Quote", '\''},
+      {"BracketLeft", '['},
+      {"BracketRight", ']'},
+      {"Minus", '-'},
+      {"Equal", '='},
+      {"Backquote", '`'},
+      {"Backslash", '\\'},
+  };
+  auto it = kSpecial.find(key);
+  if (it == kSpecial.end()) return @"";
+  return [NSString stringWithCharacters:&it->second length:1];
+}
+
+NSEventModifierFlags menu_modifiers(const Accelerator& accelerator) {
+  NSEventModifierFlags flags = 0;
+  if (accelerator.shift) flags |= NSEventModifierFlagShift;
+  if (accelerator.alt) flags |= NSEventModifierFlagOption;
+  if (accelerator.control) flags |= NSEventModifierFlagControl;
+  if (accelerator.meta || accelerator.command_or_control) {
+    flags |= NSEventModifierFlagCommand;
+  }
+  return flags;
+}
+
+NSMenu* build_ns_menu(const std::vector<MenuItem>& items, TauriMenuTarget* target);
+
+void append_ns_item(NSMenu* menu, const MenuItem& item, TauriMenuTarget* target) {
+  if (item.kind == MenuItem::Kind::Separator) {
+    [menu addItem:[NSMenuItem separatorItem]];
+    return;
+  }
+  if (item.kind == MenuItem::Kind::Submenu) {
+    NSMenuItem* parent = [[NSMenuItem alloc] initWithTitle:to_nsstring(item.text)
+                                                    action:nil
+                                             keyEquivalent:@""];
+    parent.submenu = build_ns_menu(item.children, target);
+    [menu addItem:parent];
+    return;
+  }
+  NSMenuItem* entry = [[NSMenuItem alloc] initWithTitle:to_nsstring(item.text)
+                                                 action:@selector(menuItemSelected:)
+                                          keyEquivalent:menu_key_equivalent(item.accelerator)];
+  entry.target = target;
+  entry.representedObject = to_nsstring(item.id);
+  entry.enabled = item.enabled ? YES : NO;
+  entry.state = item.kind == MenuItem::Kind::Check && item.checked ? NSControlStateValueOn
+                                                                   : NSControlStateValueOff;
+  const NSEventModifierFlags modifiers = menu_modifiers(item.accelerator);
+  if (modifiers != 0) entry.keyEquivalentModifierMask = modifiers;
+  [menu addItem:entry];
+}
+
+NSMenu* build_ns_menu(const std::vector<MenuItem>& items, TauriMenuTarget* target) {
+  NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+  menu.autoenablesItems = NO;
+  for (const auto& item : items) append_ns_item(menu, item, target);
+  return menu;
+}
+
+MacTrayState* find_tray_locked(const std::string& id) {
+  auto it = mac_trays().find(id);
+  return it == mac_trays().end() ? nullptr : it->second.get();
+}
+
+}  // namespace
+
+Result<void> set_app_menu(const Menu& menu, MenuClickCallback callback) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("the menu must be installed on the main thread"));
+  }
+  @autoreleasepool {
+    MacMenuState& state = mac_menu_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    TauriMenuTarget* target = [[TauriMenuTarget alloc] init];
+    target->callback = std::move(callback);
+    NSMenu* main_menu = [[NSMenu alloc] initWithTitle:@""];
+    main_menu.autoenablesItems = NO;
+    for (const auto& item : menu.items()) {
+      if (item.kind == MenuItem::Kind::Submenu) {
+        NSMenuItem* parent = [[NSMenuItem alloc] initWithTitle:to_nsstring(item.text)
+                                                        action:nil
+                                                 keyEquivalent:@""];
+        parent.submenu = build_ns_menu(item.children, target);
+        [main_menu addItem:parent];
+      } else {
+        append_ns_item(main_menu, item, target);
+      }
+    }
+    state.menu = main_menu;
+    state.target = target;
+    state.installed = YES;
+    if (state.visible) {
+      [NSApp setMainMenu:main_menu];
+    }
+  }
+  return {};
+}
+
+Result<void> remove_app_menu() {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("the menu must be removed on the main thread"));
+  }
+  MacMenuState& state = mac_menu_state();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  [NSApp setMainMenu:nil];
+  state.menu = nil;
+  state.target = nil;
+  state.installed = false;
+  return {};
+}
+
+Result<void> set_app_menu_visible(bool visible) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("the menu must be toggled on the main thread"));
+  }
+  MacMenuState& state = mac_menu_state();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  state.visible = visible;
+  [NSApp setMainMenu:visible && state.installed ? state.menu : nil];
+  return {};
+}
+
+Result<void> create_tray(const TrayCreateOptions& options, TrayMenuClickCallback menu_callback,
+                         TrayClickCallback click_callback) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("tray icons must be created on the main thread"));
+  }
+  @autoreleasepool {
+    std::lock_guard<std::mutex> lock(mac_trays_mutex());
+    if (mac_trays().find(options.id) != mac_trays().end()) {
+      return unexpected(
+          Error::invalid_args("a tray icon with id `" + options.id + "` already exists"));
+    }
+    auto state = std::make_unique<MacTrayState>();
+    NSStatusItem* item =
+        [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    TauriMenuTarget* target = [[TauriMenuTarget alloc] init];
+    target->callback = std::move(menu_callback);
+    [item.button setTarget:target];
+    [item.button setAction:@selector(menuItemSelected:)];
+    state->item = item;
+    state->target = target;
+    state->menu = build_ns_menu(options.menu.items(), target);
+    item.menu = state->menu;
+    if (!options.tooltip.empty()) item.button.toolTip = to_nsstring(options.tooltip);
+    if (!options.icon.empty()) {
+      NSImage* image = [[NSImage alloc] initWithContentsOfFile:to_nsstring(options.icon)];
+      if (image != nil) {
+        image.size = NSMakeSize(18, 18);
+        item.button.image = image;
+      }
+    }
+    (void)click_callback;
+    mac_trays().emplace(options.id, std::move(state));
+  }
+  return {};
+}
+
+Result<void> remove_tray(const std::string& id) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("tray icons must be removed on the main thread"));
+  }
+  std::lock_guard<std::mutex> lock(mac_trays_mutex());
+  MacTrayState* state = find_tray_locked(id);
+  if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
+  [[NSStatusBar systemStatusBar] removeStatusItem:state->item];
+  mac_trays().erase(id);
+  return {};
+}
+
+Result<void> set_tray_menu(const std::string& id, const Menu& menu,
+                           TrayMenuClickCallback menu_callback) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("tray icons must be updated on the main thread"));
+  }
+  @autoreleasepool {
+    std::lock_guard<std::mutex> lock(mac_trays_mutex());
+    MacTrayState* state = find_tray_locked(id);
+    if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
+    TauriMenuTarget* target = [[TauriMenuTarget alloc] init];
+    target->callback = std::move(menu_callback);
+    state->target = target;
+    state->menu = build_ns_menu(menu.items(), target);
+    state->item.menu = state->menu;
+  }
+  return {};
+}
+
+Result<void> set_tray_tooltip(const std::string& id, const std::string& tooltip) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("tray icons must be updated on the main thread"));
+  }
+  std::lock_guard<std::mutex> lock(mac_trays_mutex());
+  MacTrayState* state = find_tray_locked(id);
+  if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
+  state->item.button.toolTip = to_nsstring(tooltip);
+  return {};
+}
+
+Result<void> set_tray_visible(const std::string& id, bool visible) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("tray icons must be updated on the main thread"));
+  }
+  std::lock_guard<std::mutex> lock(mac_trays_mutex());
+  MacTrayState* state = find_tray_locked(id);
+  if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
+  state->visible = visible;
+  state->item.visible = visible;
+  return {};
+}
+
+Result<void> set_tray_icon(const std::string& id, const std::string& icon) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("tray icons must be updated on the main thread"));
+  }
+  @autoreleasepool {
+    std::lock_guard<std::mutex> lock(mac_trays_mutex());
+    MacTrayState* state = find_tray_locked(id);
+    if (state == nullptr) return unexpected(Error::not_found("unknown tray icon `" + id + "`"));
+    NSImage* image = [[NSImage alloc] initWithContentsOfFile:to_nsstring(icon)];
+    if (image != nil) {
+      image.size = NSMakeSize(18, 18);
+      state->item.button.image = image;
+    }
+  }
+  return {};
+}
+
+bool tray_is_visible(const std::string& id) {
+  std::lock_guard<std::mutex> lock(mac_trays_mutex());
+  MacTrayState* state = find_tray_locked(id);
+  return state != nullptr && state->visible;
+}
+
+// ---- Global shortcuts (Carbon hot keys) -----------------------------------
+
+namespace {
+
+struct MacHotkey {
+  EventHotKeyRef reference = nullptr;
+  std::uint32_t id = 0;
+  std::function<void()> handler;
+};
+
+std::unordered_map<std::string, MacHotkey>& mac_hotkeys() {
+  static std::unordered_map<std::string, MacHotkey> hotkeys;
+  return hotkeys;
+}
+
+std::mutex& mac_hotkeys_mutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::uint32_t next_hotkey_id() {
+  static std::uint32_t id = 0;
+  return ++id;
+}
+
+OSStatus hotkey_handler(EventHandlerCallRef, EventRef event, void*) {
+  EventHotKeyID identifier{};
+  GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, nullptr, sizeof(identifier),
+                    nullptr, &identifier);
+  std::function<void()> handler;
+  {
+    std::lock_guard<std::mutex> lock(mac_hotkeys_mutex());
+    for (const auto& [accelerator, hotkey] : mac_hotkeys()) {
+      (void)accelerator;
+      if (hotkey.id == identifier.id) {
+        handler = hotkey.handler;
+        break;
+      }
+    }
+  }
+  if (handler) {
+    try {
+      handler();
+    } catch (const std::exception& error) {
+      logger()->error("global shortcut handler failed: {}", error.what());
+    }
+  }
+  return noErr;
+}
+
+bool install_hotkey_handler() {
+  static bool installed = false;
+  if (installed) return true;
+  EventTypeSpec event_type{};
+  event_type.eventClass = kEventClassKeyboard;
+  event_type.eventKind = kEventHotKeyPressed;
+  const OSStatus status =
+      InstallApplicationEventHandler(&hotkey_handler, 1, &event_type, nullptr, nullptr);
+  installed = status == noErr;
+  return installed;
+}
+
+Result<UInt32> mac_keycode_for(const std::string& key) {
+  if (key.size() == 1) {
+    static const char* kLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const char* position = std::strchr(kLetters, key.front());
+    static const UInt32 kLetterCodes[26] = {0,  11, 8,  2,  14, 3, 5,  4,  34, 38, 40, 37, 46,
+                                            45, 31, 35, 12, 15, 1, 17, 32, 9,  13, 7,  16, 6};
+    if (position != nullptr) return kLetterCodes[position - kLetters];
+    static const UInt32 kDigitCodes[10] = {29, 18, 19, 20, 21, 23, 22, 26, 28, 25};
+    if (key.front() >= '0' && key.front() <= '9') return kDigitCodes[key.front() - '0'];
+  }
+  if (key.size() >= 2 && key.front() == 'F') {
+    const int number = std::atoi(key.c_str() + 1);
+    static const UInt32 kFunctionCodes[12] = {122, 120, 99,  118, 96,  97,
+                                              98,  100, 101, 109, 103, 111};
+    if (number >= 1 && number <= 12) return kFunctionCodes[number - 1];
+  }
+  static const std::unordered_map<std::string, UInt32> kNamed = {
+      {"Enter", 36},       {"Escape", 53},       {"Space", 49},     {"Tab", 48},
+      {"Backspace", 51},   {"Delete", 117},      {"Insert", 114},   {"Left", 123},
+      {"Right", 124},      {"Up", 126},          {"Down", 125},     {"Home", 115},
+      {"End", 119},        {"PageUp", 116},      {"PageDown", 121}, {"Comma", 43},
+      {"Period", 47},      {"Slash", 44},        {"Semicolon", 41}, {"Quote", 39},
+      {"BracketLeft", 33}, {"BracketRight", 30}, {"Minus", 27},     {"Equal", 24},
+      {"Backquote", 50},   {"Backslash", 42},
+  };
+  auto it = kNamed.find(key);
+  if (it == kNamed.end()) {
+    return unexpected(Error::unsupported("unsupported accelerator key `" + key + "`"));
+  }
+  return it->second;
+}
+
+}  // namespace
+
+Result<void> register_global_shortcut(const std::string& accelerator,
+                                      std::function<void()> handler) {
+  if (![NSThread isMainThread]) {
+    return unexpected(Error::runtime("global shortcuts must be registered on the main thread"));
+  }
+  std::lock_guard<std::mutex> lock(mac_hotkeys_mutex());
+  auto& hotkeys = mac_hotkeys();
+  if (hotkeys.find(accelerator) != hotkeys.end()) {
+    return unexpected(Error::invalid_args("shortcut `" + accelerator + "` is already registered"));
+  }
+  auto parsed = parse_accelerator(accelerator);
+  if (!parsed) return unexpected(parsed.error());
+  auto keycode = mac_keycode_for(parsed->key);
+  if (!keycode) return unexpected(keycode.error());
+  if (!install_hotkey_handler()) {
+    return unexpected(Error::runtime("failed to install the Carbon hot key handler"));
+  }
+
+  UInt32 modifiers = 0;
+  if (parsed->shift) modifiers |= shiftKey;
+  if (parsed->alt) modifiers |= optionKey;
+  if (parsed->control) modifiers |= controlKey;
+  if (parsed->meta || parsed->command_or_control) modifiers |= cmdKey;
+
+  MacHotkey hotkey;
+  hotkey.id = next_hotkey_id();
+  hotkey.handler = std::move(handler);
+  EventHotKeyID identifier{};
+  identifier.signature = 'TCpp';
+  identifier.id = hotkey.id;
+  const OSStatus status = RegisterEventHotKey(*keycode, modifiers, identifier,
+                                              GetApplicationEventTarget(), 0, &hotkey.reference);
+  if (status != noErr) {
+    return unexpected(Error::runtime("failed to register global shortcut `" + accelerator + "`"));
+  }
+  hotkeys.emplace(accelerator, std::move(hotkey));
+  return {};
+}
+
+Result<void> unregister_global_shortcut(const std::string& accelerator) {
+  std::lock_guard<std::mutex> lock(mac_hotkeys_mutex());
+  auto& hotkeys = mac_hotkeys();
+  auto it = hotkeys.find(accelerator);
+  if (it == hotkeys.end()) {
+    return unexpected(Error::not_found("shortcut `" + accelerator + "` is not registered"));
+  }
+  UnregisterEventHotKey(it->second.reference);
+  hotkeys.erase(it);
+  return {};
+}
+
+void unregister_all_global_shortcuts() {
+  std::lock_guard<std::mutex> lock(mac_hotkeys_mutex());
+  auto& hotkeys = mac_hotkeys();
+  for (const auto& [accelerator, hotkey] : hotkeys) {
+    (void)accelerator;
+    UnregisterEventHotKey(hotkey.reference);
+  }
+  hotkeys.clear();
 }
 
 }  // namespace tauri::detail

@@ -137,6 +137,65 @@
     }
   }
 
+  // ---- fs ---------------------------------------------------------------
+  const fs = {
+    readTextFile: (path, options) =>
+      invoke('plugin:fs|read_text_file', { path, baseDir: (options && options.baseDir) || null }),
+    writeTextFile: (path, contents, options) =>
+      invoke('plugin:fs|write_text_file', { path, contents, baseDir: (options && options.baseDir) || null }),
+    readBinaryFile: (path, options) =>
+      invoke('plugin:fs|read_binary_file', { path, baseDir: (options && options.baseDir) || null }),
+    writeBinaryFile: (path, contents, options) =>
+      invoke('plugin:fs|write_binary_file', { path, contents, baseDir: (options && options.baseDir) || null }),
+    exists: (path, options) =>
+      invoke('plugin:fs|exists', { path, baseDir: (options && options.baseDir) || null }),
+    mkdir: (path, options) =>
+      invoke('plugin:fs|mkdir', {
+        path,
+        baseDir: (options && options.baseDir) || null,
+        recursive: !(options && options.recursive === false)
+      }),
+    remove: (path, options) =>
+      invoke('plugin:fs|remove', {
+        path,
+        baseDir: (options && options.baseDir) || null,
+        recursive: !!(options && options.recursive)
+      }),
+    readDir: (path, options) =>
+      invoke('plugin:fs|read_dir', { path, baseDir: (options && options.baseDir) || null }),
+    rename: (from, to, options) =>
+      invoke('plugin:fs|rename', { from, to, baseDir: (options && options.baseDir) || null }),
+    copy: (from, to, options) =>
+      invoke('plugin:fs|copy', { from, to, baseDir: (options && options.baseDir) || null }),
+    metadata: (path, options) =>
+      invoke('plugin:fs|metadata', { path, baseDir: (options && options.baseDir) || null }),
+    canonicalize: (path, options) =>
+      invoke('plugin:fs|canonicalize', { path, baseDir: (options && options.baseDir) || null })
+  }
+
+  // ---- dialog / clipboard / shell ---------------------------------------
+  const dialog = {
+    open: (options) => invoke('plugin:dialog|open', options || {}),
+    save: (options) => invoke('plugin:dialog|save', options || {}),
+    message: (title, message, kind) =>
+      invoke('plugin:dialog|message', { title, message, kind: kind || 'info' })
+  }
+
+  const clipboard = {
+    readText: () => invoke('plugin:clipboard|read_text'),
+    writeText: (text) => invoke('plugin:clipboard|write_text', { text }),
+    hasText: () => invoke('plugin:clipboard|has_text')
+  }
+
+  const shell = {
+    open: (path) => invoke('plugin:shell|open', { path })
+  }
+
+  // ---- menu -------------------------------------------------------------
+  const menu = {
+    click: (id) => invoke('plugin:menu|click', { id })
+  }
+
   // ---- app / path --------------------------------------------------------
   const app = {
     version: () => invoke('plugin:app|version'),
@@ -173,6 +232,11 @@
     emitTo,
     app,
     path,
+    fs,
+    dialog,
+    clipboard,
+    shell,
+    menu,
     window: { getCurrent: getCurrentWindow, getAll: getAllWindows },
     webview: { getCurrent: getCurrentWebview }
   }
@@ -183,3 +247,5 @@
     writable: false
   })
 })()
+
+

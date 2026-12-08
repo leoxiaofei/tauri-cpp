@@ -25,6 +25,7 @@
 #include "../../core/internal.hpp"
 #include "tauri/async.hpp"
 #include "tauri/log.hpp"
+#include "ui.hpp"
 
 extern char** environ;
 
@@ -138,6 +139,7 @@ void EventLoop::exit(int code) {
 class WindowImpl::Impl {
  public:
   GtkWidget* window = nullptr;
+  GtkWidget* box = nullptr;
   WindowImpl* self = nullptr;
   WebviewCore* owner = nullptr;
   Theme theme = Theme::Auto;
@@ -219,6 +221,9 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
 
   GtkWidget* window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   impl_->window = window;
+  impl_->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_container_add(GTK_CONTAINER(window), impl_->box);
+  gtk_widget_show(impl_->box);
   gtk_window_set_title(GTK_WINDOW(window), options.title.c_str());
   gtk_window_set_default_size(GTK_WINDOW(window), options.width, options.height);
   gtk_window_set_resizable(GTK_WINDOW(window), options.resizable ? TRUE : FALSE);
@@ -249,6 +254,8 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
   impl_->focus_out_handler =
       g_signal_connect(window, "focus-out-event", G_CALLBACK(on_focus_out), this);
 
+  register_window_for_ui(window, impl_->box);
+  apply_menu_to_window(window, impl_->box);
   set_theme(options.theme);
 
   if (options.center) gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
@@ -271,7 +278,12 @@ Result<void> WindowImpl::create(WebviewCore* owner, const WindowOptions& options
 void WindowImpl::destroy() {
   if (impl_ == nullptr || impl_->window == nullptr) return;
   impl_->closing = true;
+  unregister_window_for_ui(impl_->window);
   gtk_widget_destroy(impl_->window);
+}
+
+void* WindowImpl::content_container() const noexcept {
+  return impl_ != nullptr ? static_cast<void*>(impl_->box) : nullptr;
 }
 
 void WindowImpl::force_destroy() { destroy(); }
@@ -525,6 +537,7 @@ void WindowImpl::notify_focus(bool focused) {
 void WindowImpl::notify_closing() {
   if (impl_ == nullptr || impl_->destroyed) return;
   impl_->destroyed = true;
+  if (impl_->window != nullptr) unregister_window_for_ui(impl_->window);
   impl_->window = nullptr;
   if (owner_ != nullptr) {
     WindowEvent event;
@@ -753,7 +766,7 @@ Result<void> WebViewHost::create(WindowImpl* parent, const WebViewOptions& optio
   g_signal_connect(webview, "load-changed", G_CALLBACK(on_load_changed), owner_);
   g_signal_connect(webview, "decide-policy", G_CALLBACK(on_decide_policy), owner_);
 
-  gtk_container_add(GTK_CONTAINER(window), webview);
+  gtk_container_add(GTK_CONTAINER(parent->content_container()), webview);
   gtk_widget_show(webview);
   ready_ = true;
   impl_->ready = true;
@@ -871,4 +884,163 @@ void WebViewHost::flush_pending_scripts() {
   for (const auto& script : scripts) eval(script);
 }
 
+// ---------------------------------------------------------------------------
+// Native dialogs, clipboard and shell
+// ---------------------------------------------------------------------------
+
+namespace {
+
+void apply_file_filters(GtkFileChooser* chooser, const FileDialogOptions& options) {
+  const auto filters = parse_dialog_filters(options.filters);
+  if (filters.empty()) return;
+  for (const auto& filter : filters) {
+    GtkFileFilter* gtk_filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(gtk_filter, filter.name.empty() ? "Files" : filter.name.c_str());
+    if (filter.extensions.empty()) {
+      gtk_file_filter_add_pattern(gtk_filter, "*");
+    }
+    for (const auto& extension : filter.extensions) {
+      const std::string pattern = "*." + extension;
+      gtk_file_filter_add_pattern(gtk_filter, pattern.c_str());
+    }
+    gtk_file_chooser_add_filter(chooser, gtk_filter);
+  }
+}
+
+std::string default_file_name(const std::string& path) {
+  const std::size_t slash = path.find_last_of("/\\");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+}  // namespace
+
+Result<FileDialogResult> dialog_open(const FileDialogOptions& options) {
+  if (!EventLoop::instance().is_main_thread()) {
+    return unexpected(Error::runtime("native dialogs must run on the main thread"));
+  }
+  const char* title = options.title.empty() ? (options.directory ? "Select Folder" : "Open File")
+                                            : options.title.c_str();
+  GtkWidget* dialog = gtk_file_chooser_dialog_new(
+      title, nullptr,
+      options.directory ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, nullptr);
+  auto* chooser = GTK_FILE_CHOOSER(dialog);
+  gtk_file_chooser_set_select_multiple(chooser, options.multiple ? TRUE : FALSE);
+  if (!options.default_path.empty()) {
+    gtk_file_chooser_set_filename(chooser, options.default_path.c_str());
+  }
+  apply_file_filters(chooser, options);
+
+  FileDialogResult result;
+  if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+    if (options.multiple) {
+      GSList* names = gtk_file_chooser_get_filenames(chooser);
+      for (GSList* item = names; item != nullptr; item = item->next) {
+        result.paths.emplace_back(static_cast<const char*>(item->data));
+        g_free(item->data);
+      }
+      g_slist_free(names);
+    } else {
+      gchar* name = gtk_file_chooser_get_filename(chooser);
+      if (name != nullptr) {
+        result.paths.emplace_back(name);
+        g_free(name);
+      }
+    }
+  }
+  gtk_widget_destroy(dialog);
+  return result;
+}
+
+Result<std::string> dialog_save(const FileDialogOptions& options) {
+  if (!EventLoop::instance().is_main_thread()) {
+    return unexpected(Error::runtime("native dialogs must run on the main thread"));
+  }
+  GtkWidget* dialog =
+      gtk_file_chooser_dialog_new(options.title.empty() ? "Save File" : options.title.c_str(),
+                                  nullptr, GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel",
+                                  GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, nullptr);
+  auto* chooser = GTK_FILE_CHOOSER(dialog);
+  gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
+  if (!options.default_path.empty()) {
+    gtk_file_chooser_set_current_name(chooser, default_file_name(options.default_path).c_str());
+  }
+  apply_file_filters(chooser, options);
+
+  std::string result;
+  if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+    gchar* name = gtk_file_chooser_get_filename(chooser);
+    if (name != nullptr) {
+      result = name;
+      g_free(name);
+    }
+  }
+  gtk_widget_destroy(dialog);
+  return result;
+}
+
+Result<void> dialog_message(const std::string& title, const std::string& message,
+                            const std::string& kind) {
+  if (!EventLoop::instance().is_main_thread()) {
+    return unexpected(Error::runtime("native dialogs must run on the main thread"));
+  }
+  GtkMessageType type = GTK_MESSAGE_INFO;
+  if (kind == "warning") {
+    type = GTK_MESSAGE_WARNING;
+  } else if (kind == "error") {
+    type = GTK_MESSAGE_ERROR;
+  }
+  GtkWidget* dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, type, GTK_BUTTONS_OK, "%s",
+                                             message.c_str());
+  if (!title.empty()) gtk_window_set_title(GTK_WINDOW(dialog), title.c_str());
+  gtk_dialog_run(GTK_DIALOG(dialog));
+  gtk_widget_destroy(dialog);
+  return {};
+}
+
+Result<std::string> clipboard_read_text() {
+  GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  if (clipboard == nullptr) {
+    return unexpected(Error::runtime("the clipboard is not available"));
+  }
+  gchar* text = gtk_clipboard_wait_for_text(clipboard);
+  std::string result = text != nullptr ? std::string(text) : std::string();
+  g_free(text);
+  return result;
+}
+
+Result<void> clipboard_write_text(const std::string& text) {
+  GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  if (clipboard == nullptr) {
+    return unexpected(Error::runtime("the clipboard is not available"));
+  }
+  gtk_clipboard_set_text(clipboard, text.c_str(), -1);
+  gtk_clipboard_store(clipboard);
+  return {};
+}
+
+bool clipboard_has_text() {
+  GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  return clipboard != nullptr && gtk_clipboard_wait_is_text_available(clipboard) != FALSE;
+}
+
+Result<void> shell_open(const std::string& target) {
+  GError* error = nullptr;
+  gboolean opened = FALSE;
+  if (target.find("://") != std::string::npos) {
+    opened = gtk_show_uri_on_window(nullptr, target.c_str(), GDK_CURRENT_TIME, &error);
+  } else {
+    gchar* uri = g_filename_to_uri(target.c_str(), nullptr, &error);
+    if (uri != nullptr) {
+      opened = gtk_show_uri_on_window(nullptr, uri, GDK_CURRENT_TIME, &error);
+      g_free(uri);
+    }
+  }
+  if (opened == FALSE) {
+    const std::string reason = error != nullptr ? error->message : "unknown error";
+    if (error != nullptr) g_error_free(error);
+    return unexpected(Error::io("failed to open `" + target + "`: " + reason));
+  }
+  return {};
+}
 }  // namespace tauri::detail

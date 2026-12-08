@@ -19,6 +19,7 @@
 #include "tauri/log.hpp"
 #include "tauri/path.hpp"
 #include "tauri/plugin.hpp"
+#include "tauri/plugins.hpp"
 #include "tauri/state.hpp"
 #include "tauri/webview.hpp"
 #include "tauri/webview_window.hpp"
