@@ -207,6 +207,7 @@ Result<App> Builder::build(const Context& context) {
 
   auto core = std::make_shared<detail::AppCore>();
   core->config = context.config();
+  core->capabilities = CapabilitySet::from_config(core->config);
   core->package_info = context.package_info();
   core->assets = context.assets();
   core->invoke_key = generate_invoke_key();

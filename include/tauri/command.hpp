@@ -6,6 +6,8 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -33,6 +35,10 @@ struct CommandContext {
   WebviewWindow* window = nullptr;
   StateManager* state = nullptr;
   const Request* request = nullptr;
+  /// Label of the window that invoked the command (used by capabilities).
+  std::string window_label;
+  /// Capability path check; empty when no fs scope applies.
+  std::function<bool(const std::filesystem::path&)> path_allowed;
 };
 
 using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseSender&);

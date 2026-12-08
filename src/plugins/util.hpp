@@ -30,4 +30,7 @@ std::filesystem::path resolve_path(const CommandContext& context, const JsonRef&
 std::filesystem::path resolve_path(const CommandContext& context, std::string_view value,
                                    std::string_view base_directory);
 
+/// Throws `Error::permission` when the capability fs scope rejects `path`.
+void enforce_path_scope(const CommandContext& context, const std::filesystem::path& path);
+
 }  // namespace tauri::plugins::detail

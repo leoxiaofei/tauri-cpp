@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "tauri/capabilities.hpp"
 #include "tauri/dpi.hpp"
 #include "tauri/json.hpp"
 
@@ -69,7 +70,10 @@ struct AppConfig {
   SecurityConfig security;
   bool with_global_tauri = false;
   std::string tray_icon;
-  std::vector<std::string> capabilities;
+  /// Capability identifiers referenced by `app.security.capabilities`.
+  std::vector<std::string> capability_refs;
+  /// Inline capabilities plus the ones loaded from `capabilities/*.json`.
+  std::vector<Capability> capability_defs;
   bool enable_gtk_app_id = false;
 };
 

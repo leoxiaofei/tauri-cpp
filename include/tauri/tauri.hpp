@@ -9,6 +9,7 @@
 #include "tauri/app.hpp"
 #include "tauri/assets.hpp"
 #include "tauri/async.hpp"
+#include "tauri/capabilities.hpp"
 #include "tauri/command.hpp"
 #include "tauri/config.hpp"
 #include "tauri/dpi.hpp"

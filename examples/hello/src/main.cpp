@@ -61,7 +61,7 @@ TAURI_ASYNC_COMMAND(slow_square, (int, value)) {
 TAURI_COMMAND(self_test_report, (tauri::AppHandle, app), (std::string, message)) {
   std::cout << "[self-test] " << message << std::endl;
   const int count = ++g_self_test_reports;
-  if (count >= 13) {
+  if (count >= 14) {
     app.exit(0);
   }
 }
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
           tauri::async_runtime::spawn([app]() {
             for (int attempt = 0; attempt < 100; ++attempt) {
               std::this_thread::sleep_for(std::chrono::milliseconds(250));
-              if (g_self_test_reports.load() >= 13) return;
+              if (g_self_test_reports.load() >= 14) return;
             }
             std::cerr << "[self-test] timed out waiting for the webview" << std::endl;
             app.exit(2);
@@ -208,6 +208,15 @@ int main(int argc, char** argv) {
               const listing = await fs.readDir('', { baseDir: 'Temp' });
               await fs.remove('tauri-cpp-selftest.txt', { baseDir: 'Temp' });
               await report('fs -> ' + fileText + ' (temp entries: ' + listing.length + ')');
+
+              let scopeText = 'capability -> denied as expected';
+              try {
+                await fs.writeTextFile('tauri-cpp-denied.txt', 'x', { baseDir: 'Home' });
+                scopeText = 'capability -> NOT denied';
+              } catch (error) {
+                scopeText = 'capability -> denied as expected';
+              }
+              await report(scopeText);
 
               const clipboard = window.__TAURI__.clipboard;
               await clipboard.writeText('tauri-cpp clipboard round trip');

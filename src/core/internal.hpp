@@ -106,6 +106,7 @@ class AppCore : public std::enable_shared_from_this<AppCore> {
   StateManager state;
   Listeners listeners;
   CommandRegistry commands;
+  CapabilitySet capabilities;
   std::string invoke_key;
   AssetResolver assets;
   std::unordered_map<std::string, UriSchemeHandler> uri_scheme_protocols;
@@ -166,6 +167,10 @@ class AppCore : public std::enable_shared_from_this<AppCore> {
 
   /// Routes an activated menu entry (also called by `plugin:menu|click`).
   void handle_menu_click(const std::string& id, const std::string& window_label = {});
+
+  /// Capability path check used by the fs plugin (`true` when unrestricted).
+  bool check_fs_path(const std::string& window_label, const std::string& command,
+                     const std::filesystem::path& path) const;
   void handle_tray_click(int kind, double x, double y);
 
   /// Focused-ish window used by the built-in menu actions.

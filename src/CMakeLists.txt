@@ -34,6 +34,7 @@ set(TAURI_CORE_SOURCES
     core/http.cpp
     core/updater.cpp
     core/menu.cpp
+    core/capabilities.cpp
     core/tray.cpp
     plugins/util.cpp
     plugins/fs.cpp
@@ -115,6 +116,7 @@ else()
   endif()
   set_target_properties(tauri PROPERTIES OUTPUT_NAME tauri)
 endif()
+
 
 
 

@@ -3,6 +3,7 @@
 
 #include "tauri/config.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -103,7 +104,13 @@ Result<Config> Config::parse(std::string_view text) {
           json_bool_or(security, "dangerousDisableAssetCspModification", false);
       if (auto capabilities = security.get("capabilities"); capabilities.is_array()) {
         for (JsonRef capability : capabilities.elements()) {
-          if (capability.is_string()) config.app.capabilities.emplace_back(capability.str());
+          if (capability.is_string()) {
+            config.app.capability_refs.emplace_back(capability.str());
+            continue;
+          }
+          auto parsed = Capability::from_json(capability);
+          if (!parsed) return unexpected(parsed.error());
+          config.app.capability_defs.push_back(std::move(*parsed));
         }
       }
     }
@@ -138,7 +145,80 @@ Result<Config> Config::from_file(const std::filesystem::path& path) {
   }
   std::ostringstream buffer;
   buffer << input.rdbuf();
-  return parse(buffer.str());
+  auto parsed = parse(buffer.str());
+  if (!parsed) return unexpected(parsed.error());
+  Config config = std::move(*parsed);
+
+  // Capabilities are JSON files under `<config dir>/capabilities`. When the
+  // configuration explicitly lists identifiers only those are enabled; an empty
+  // list enables every capability file (Tauri v2 behaviour).
+  const std::filesystem::path directory = path.parent_path() / "capabilities";
+  std::error_code error;
+  std::vector<Capability> loaded;
+  if (std::filesystem::is_directory(directory, error)) {
+    for (const auto& entry : std::filesystem::directory_iterator(directory, error)) {
+      if (error) break;
+      if (!entry.is_regular_file()) continue;
+      if (entry.path().extension() != ".json") continue;
+      std::ifstream capability_file(entry.path(), std::ios::binary);
+      if (!capability_file) {
+        return unexpected(Error::io("failed to open capability file: " + entry.path().string()));
+      }
+      std::ostringstream contents;
+      contents << capability_file.rdbuf();
+      auto document = Json::parse(contents.str());
+      if (!document) {
+        return unexpected(Error::json("invalid capability file `" + entry.path().string() +
+                                      "`: " + document.error().message()));
+      }
+      const JsonRef root = document->ref();
+      const auto load_one = [&loaded](const JsonRef& value) -> Result<void> {
+        auto capability = Capability::from_json(value);
+        if (!capability) return unexpected(capability.error());
+        loaded.push_back(std::move(*capability));
+        return {};
+      };
+      if (root.is_array()) {
+        for (JsonRef value : root.elements()) {
+          auto result = load_one(value);
+          if (!result) {
+            return unexpected(Error::json("invalid capability file `" + entry.path().string() +
+                                          "`: " + result.error().message()));
+          }
+        }
+      } else {
+        auto result = load_one(root);
+        if (!result) {
+          return unexpected(Error::json("invalid capability file `" + entry.path().string() +
+                                        "`: " + result.error().message()));
+        }
+      }
+    }
+  }
+
+  const auto append_unique = [&config](Capability capability) {
+    for (const auto& existing : config.app.capability_defs) {
+      if (existing.identifier == capability.identifier) return;
+    }
+    config.app.capability_defs.push_back(std::move(capability));
+  };
+
+  if (!config.app.capability_refs.empty()) {
+    for (const auto& reference : config.app.capability_refs) {
+      auto it = std::find_if(loaded.begin(), loaded.end(), [&](const Capability& capability) {
+        return capability.identifier == reference;
+      });
+      if (it == loaded.end()) {
+        return unexpected(Error::invalid_args("capability `" + reference + "` is not defined in `" +
+                                              directory.string() + "`"));
+      }
+      append_unique(*it);
+    }
+  } else {
+    for (auto& capability : loaded) append_unique(std::move(capability));
+  }
+
+  return config;
 }
 
 const WindowConfig* Config::window_config(std::string_view label) const {

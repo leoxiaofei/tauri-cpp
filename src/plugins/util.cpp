@@ -93,22 +93,32 @@ bool parse_base_directory(std::string_view name, path::BaseDirectory& out) {
   return true;
 }
 
+void enforce_path_scope(const CommandContext& context, const std::filesystem::path& path) {
+  if (!context.path_allowed) return;
+  if (!context.path_allowed(path)) {
+    throw Error::permission("path `" + path_to_utf8(path) + "` is outside the allowed fs scope");
+  }
+}
+
 std::filesystem::path resolve_path(const CommandContext& context, std::string_view value,
                                    std::string_view base_directory) {
+  std::filesystem::path result;
   if (base_directory.empty()) {
-    auto result = path_from_utf8(value);
+    result = path_from_utf8(value);
     if (result.is_relative()) result = std::filesystem::absolute(result);
-    return result;
+  } else {
+    path::BaseDirectory directory;
+    if (!parse_base_directory(base_directory, directory)) {
+      throw Error::invalid_args("unknown base directory `" + std::string(base_directory) + "`");
+    }
+    if (context.app == nullptr) throw Error::runtime("AppHandle is not available");
+    const auto resolver = context.app->path();
+    auto resolved = resolver.resolve(value, directory);
+    if (!resolved) throw resolved.error();
+    result = *resolved;
   }
-  path::BaseDirectory directory;
-  if (!parse_base_directory(base_directory, directory)) {
-    throw Error::invalid_args("unknown base directory `" + std::string(base_directory) + "`");
-  }
-  if (context.app == nullptr) throw Error::runtime("AppHandle is not available");
-  const auto resolver = context.app->path();
-  auto resolved = resolver.resolve(value, directory);
-  if (!resolved) throw resolved.error();
-  return *resolved;
+  enforce_path_scope(context, result);
+  return result;
 }
 
 std::filesystem::path resolve_path(const CommandContext& context, const JsonRef& args,

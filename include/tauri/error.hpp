@@ -64,6 +64,9 @@ class Error : public std::runtime_error {
   static Error runtime(std::string message) {
     return Error(ErrorKind::Runtime, std::move(message));
   }
+  static Error permission(std::string message) {
+    return Error(ErrorKind::Permission, std::move(message));
+  }
   static Error unsupported(std::string message) {
     return Error(ErrorKind::Unsupported, std::move(message));
   }

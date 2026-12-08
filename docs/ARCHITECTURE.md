@@ -238,7 +238,7 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
 | 主线程任务队列 | 避免在 WebView2 回调中重入（正确性 + 稳定性） |
 | `TAURI_ASYNC_COMMAND` 线程池 | 慢命令不阻塞 UI 线程 |
 
-基准结果与复现方式见 README 的[性能](../README.md#性能)一节。
+基准结果与复现方式见 README 的[性能](../README.zh-CN.md#性能)一节。
 
 ---
 
@@ -325,7 +325,7 @@ register_global_shortcut(accelerator, handler) / unregister_global_shortcut / un
 | 菜单事件 | 命令 id → `MenuId` 映射 | `representedObject` 存 id | `g_signal_connect_data` 携带 id |
 | 托盘 | `Shell_NotifyIcon` + 隐藏消息窗口 | `NSStatusItem` + `NSMenu` | AppIndicator（`libayatana-appindicator3`），无则回退 `GtkStatusIcon` |
 | 托盘菜单 | `TrackPopupMenu(TPM_RETURNCMD)` | `statusItem.menu` | `gtk_menu_popup_at_pointer` |
-| 全局快捷键 | `RegisterHotKey` + `WM_HOTKEY` | Carbon `RegisterEventHotKey` | X11 `XGrabKey` + GDK 事件过滤器（Wayland 返回 unsupported） |
+| 全局快捷键 | `RegisterHotKey` + `WM_HOTKEY` | Carbon `RegisterEventHotKey` | X11 `XGrabKey` + GDK 事件过滤器；Wayland 使用 xdg-desktop-portal `GlobalShortcuts`（GDBus） |
 
 菜单点击统一进入 `AppCore::handle_menu_click`：先执行内置动作
 （`quit`/`close`/`minimize`/`undo`/`redo`/`cut`/`copy`/`paste`/`select_all`），
@@ -342,9 +342,11 @@ JS 侧为 `win.setMenu(items)` / `win.removeMenu()` / `win.hasMenu()`。菜单�
 便于前端或自动化测试触发菜单动作。
 
 Linux 的 X11 快捷键在 `ui.cpp` 中通过 `XGrabKey` 抓取（同时处理 NumLock/CapsLock
-组合），再用 `gdk_window_add_filter` 拦截 `KeyPress` 分发；没有 X11 显示
-（Wayland）时注册返回 `Error::unsupported`。AppIndicator 通过 pkg-config
-`ayatana-appindicator3-0.1` 可选启用（`TAURI_HAS_APPINDICATOR`）。
+组合），再用 `gdk_window_add_filter` 拦截 `KeyPress` 分发。Wayland 会话改用
+xdg-desktop-portal 的 `org.freedesktop.portal.GlobalShortcuts`（GDBus）：启动时
+`CreateSession`，注册时 `BindShortcuts` + `Response` 信号，收到 `Activated` 后按
+shortcut id 回调；portal 不可用时注册返回 `Error::unsupported`。AppIndicator
+通过 pkg-config `ayatana-appindicator3-0.1` 可选启用（`TAURI_HAS_APPINDICATOR`）。
 
 ---
 
@@ -435,3 +437,51 @@ NSIS/`.app` 替换流程（打包管线仍在路线图中）。
 - CPack 产物统一输出到 `<build>/packages`，CI 的 Release 任务上传为三个 artifact。
 
 没有实现：代码签名/公证、Linux AppImage。
+
+
+---
+
+## 14. Capabilities / ACL
+
+实现位于 `include/tauri/capabilities.hpp`、`src/core/capabilities.cpp`，
+配置解析在 `src/core/config.cpp`，运行时检查在 `AppCore`（`manager.cpp`）。
+
+### 14.1 配置
+
+`app.security.capabilities` 可以混合内联对象和 identifier 字符串；capability 文件
+放在 `<config dir>/capabilities/*.json`。未在配置里显式列出 identifier 时自动启用
+目录下所有文件，显式列出时只启用列出的（内联对象始终生效）。
+
+```json
+{
+  "identifier": "main-window",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default",
+    {"identifier": "fs:allow-read-text-file",
+     "allow": [{"path": "$TEMP/**"}],
+     "deny": [{"path": "$TEMP/secret/**"}]}
+  ]
+}
+```
+
+### 14.2 运行时
+
+- `Builder::build()` 解析配置后构造 `CapabilitySet`（没有 capability 时不启用 ACL，
+  保持向后兼容）。
+- `AppCore::handle_ipc_message` 在调用 `CommandRegistry::invoke` 前检查
+  `capabilities.allows(command, window_label)`；拒绝时返回错误并记录 warn 日志。
+- 应用自定义命令（没有 `plugin:` 前缀）默认允许，这一点与 Tauri v2 一致。
+- 权限名会做 kebab-case ↔ snake_case 归一化（`allow-read-text-file` 对应
+  `read_text_file`）。
+- `CommandContext` 携带 `window_label` 和 `path_allowed` 回调；fs 插件的
+  `resolve_path` 在解析后调用该回调，越界路径抛 `Error::permission`。
+- fs scope 的路径变量由 `path::PathResolver` 展开（`$APPDATA`、`$TEMP`、`$HOME`、
+  `$RESOURCE` 等）；`*` 不跨目录、`**` 跨目录、`deny` 优先。
+
+### 14.3 与 Tauri 的差距
+
+- 没有 `platforms` / `remote.urls` 过滤、没有 IPC isolation pattern。
+- 没有应用命令的权限声明（Tauri 通过 build manifest 支持）。
+- fs scope 是词法匹配；symlink 可绕过，需要应用规避。
+

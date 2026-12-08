@@ -609,16 +609,40 @@ void AppCore::handle_ipc_message(const std::shared_ptr<WebviewCore>& webview,
   AppHandle app_handle = handle();
   WebviewWindow window(webview);
   Request request(payload, nullptr);
+  const std::string command_name(command.str());
+  if (!capabilities.allows(command_name, webview->label)) {
+    logger()->warn("capability denied `{}` for window `{}`", command_name, webview->label);
+    sender.send(Response::err("command `" + command_name +
+                              "` is not allowed by the application capabilities"));
+    return;
+  }
+
+  std::weak_ptr<AppCore> weak_core = shared_from_this();
+  const std::string window_label = webview->label;
   CommandContext context;
   context.app = &app_handle;
   context.window = &window;
   context.state = &state;
   context.request = &request;
+  context.window_label = window_label;
+  context.path_allowed = [weak_core, window_label,
+                          command_name](const std::filesystem::path& path) {
+    auto core = weak_core.lock();
+    return core != nullptr && core->check_fs_path(window_label, command_name, path);
+  };
 
-  const std::string command_name(command.str());
   if (!commands.invoke(command_name, context, payload, sender)) {
     sender.send(Response::err("command `" + command_name + "` not found"));
   }
+}
+
+bool AppCore::check_fs_path(const std::string& window_label, const std::string& command,
+                            const std::filesystem::path& path) const {
+  if (!capabilities.active()) return true;
+  const path::PathResolver resolver(config.product_name, config.version,
+                                    detail::executable_path().parent_path());
+  auto decision = capabilities.allows_path(command, window_label, path, resolver);
+  return decision.value_or(true);
 }
 
 Result<void> AppCore::create_configured_windows() {

@@ -8,6 +8,8 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -16,7 +18,9 @@
 #include <utility>
 #include <vector>
 
+#include <gio/gio.h>
 #include "runtime_common.hpp"
+
 #include "tauri/log.hpp"
 
 #if defined(TAURI_HAS_APPINDICATOR)
@@ -27,6 +31,10 @@
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 #include <gdk/gdkx.h>
+#endif
+
+#if defined(GDK_WINDOWING_WAYLAND)
+#include <gdk/gdkwayland.h>
 #endif
 
 namespace tauri::detail {
@@ -498,7 +506,7 @@ bool tray_is_visible(const std::string& id) {
 }
 
 // ---------------------------------------------------------------------------
-// Global shortcuts
+// Global shortcuts: X11 XGrabKey or xdg-desktop-portal GlobalShortcuts
 // ---------------------------------------------------------------------------
 
 #if defined(TAURI_HAS_X11)
@@ -606,11 +614,10 @@ unsigned int x11_modifiers(const Accelerator& accelerator) {
 
 }  // namespace
 
-Result<void> register_global_shortcut(const std::string& accelerator,
-                                      std::function<void()> handler) {
+Result<void> x11_register_global_shortcut(const std::string& accelerator,
+                                          std::function<void()> handler) {
   if (!x11_available()) {
-    return unexpected(
-        Error::unsupported("global shortcuts require X11; Wayland sessions are not supported yet"));
+    return unexpected(Error::unsupported("X11 is not the active display backend"));
   }
   auto parsed = parse_accelerator(accelerator);
   if (!parsed) return unexpected(parsed.error());
@@ -645,7 +652,7 @@ Result<void> register_global_shortcut(const std::string& accelerator,
   return {};
 }
 
-Result<void> unregister_global_shortcut(const std::string& accelerator) {
+Result<void> x11_unregister_global_shortcut(const std::string& accelerator) {
   std::lock_guard<std::mutex> lock(x11_mutex());
   auto& shortcuts = x11_shortcuts();
   auto it = std::find_if(shortcuts.begin(), shortcuts.end(), [&](const X11Shortcut& shortcut) {
@@ -664,7 +671,7 @@ Result<void> unregister_global_shortcut(const std::string& accelerator) {
   return {};
 }
 
-void unregister_all_global_shortcuts() {
+void x11_unregister_all_global_shortcuts() {
   std::lock_guard<std::mutex> lock(x11_mutex());
   auto& shortcuts = x11_shortcuts();
   if (shortcuts.empty()) return;
@@ -683,23 +690,322 @@ void unregister_all_global_shortcuts() {
   shortcuts.clear();
 }
 
-#else  // !TAURI_HAS_X11
+#endif  // TAURI_HAS_X11
+
+#if defined(GDK_WINDOWING_WAYLAND)
+
+namespace {
+
+constexpr const char* kPortalBus = "org.freedesktop.portal.Desktop";
+constexpr const char* kPortalPath = "/org/freedesktop/portal/desktop";
+constexpr const char* kGlobalShortcutsInterface = "org.freedesktop.portal.GlobalShortcuts";
+constexpr const char* kRequestInterface = "org.freedesktop.portal.Request";
+constexpr const char* kSessionInterface = "org.freedesktop.portal.Session";
+
+struct PortalState {
+  std::mutex mutex;
+  GDBusConnection* connection = nullptr;
+  std::string session_handle;
+  guint activated_subscription = 0;
+  std::unordered_map<std::string, std::function<void()>> handlers;
+};
+
+PortalState& portal_state() {
+  static PortalState state;
+  return state;
+}
+
+bool wayland_display_available() {
+  GdkDisplay* display = gdk_display_get_default();
+  return display != nullptr && GDK_IS_WAYLAND_DISPLAY(display);
+}
+
+std::string portal_key_name(std::string_view key) {
+  static const std::unordered_map<std::string, const char*> kNamed = {
+      {"Enter", "ENTER"},   {"Escape", "ESC"},          {"Space", "SPACE"},
+      {"Tab", "TAB"},       {"Backspace", "BACKSPACE"}, {"Delete", "DELETE"},
+      {"Insert", "INSERT"}, {"Left", "LEFT"},           {"Right", "RIGHT"},
+      {"Up", "UP"},         {"Down", "DOWN"},           {"Home", "HOME"},
+      {"End", "END"},       {"PageUp", "PAGEUP"},       {"PageDown", "PAGEDOWN"},
+  };
+  if (key.size() == 1) {
+    const char character = key.front();
+    if ((character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9')) {
+      return std::string(1, character);
+    }
+    if (character >= 'a' && character <= 'z') {
+      return std::string(1, static_cast<char>(character - 'a' + 'A'));
+    }
+  }
+  if (key.size() >= 2 && key.front() == 'F') {
+    const int number = std::atoi(std::string(key.substr(1)).c_str());
+    if (number >= 1 && number <= 24) return std::string(key);
+  }
+  auto it = kNamed.find(std::string(key));
+  if (it == kNamed.end()) return {};
+  return it->second;
+}
+
+std::string portal_trigger(const Accelerator& accelerator) {
+  std::string trigger;
+  const auto append = [&trigger](const char* part) {
+    if (!trigger.empty()) trigger += '+';
+    trigger += part;
+  };
+  if (accelerator.control || accelerator.command_or_control) append("CTRL");
+  if (accelerator.shift) append("SHIFT");
+  if (accelerator.alt) append("ALT");
+  if (accelerator.meta) append("LOGO");
+  const std::string key = portal_key_name(accelerator.key);
+  if (key.empty()) return {};
+  append(key.c_str());
+  return trigger;
+}
+
+void portal_activated(GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*,
+                      GVariant* parameters, gpointer) {
+  const char* session = nullptr;
+  const char* shortcut_id = nullptr;
+  guint64 timestamp = 0;
+  GVariant* options = nullptr;
+  g_variant_get(parameters, "(&o&st@a{sv})", &session, &shortcut_id, &timestamp, &options);
+  (void)session;
+  (void)timestamp;
+  std::function<void()> handler;
+  {
+    PortalState& state = portal_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    auto it = state.handlers.find(shortcut_id != nullptr ? shortcut_id : "");
+    if (it != state.handlers.end()) handler = it->second;
+  }
+  if (options != nullptr) g_variant_unref(options);
+  if (handler) {
+    try {
+      handler();
+    } catch (const std::exception& error) {
+      logger()->error("global shortcut handler failed: {}", error.what());
+    }
+  }
+}
+
+struct PortalResponseContext {
+  bool done = false;
+  guint32 response = 1;
+};
+
+void portal_response(GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*,
+                     GVariant* parameters, gpointer user_data) {
+  auto* context = static_cast<PortalResponseContext*>(user_data);
+  guint32 response = 1;
+  GVariant* results = nullptr;
+  g_variant_get(parameters, "(u@a{sv})", &response, &results);
+  context->response = response;
+  context->done = true;
+  if (results != nullptr) g_variant_unref(results);
+}
+
+std::string next_portal_token() {
+  static std::atomic<unsigned> counter{0};
+  return "tauri_cpp_" + std::to_string(++counter);
+}
+
+bool ensure_portal_session() {
+  PortalState& state = portal_state();
+  if (state.connection != nullptr) return true;
+
+  GError* error = nullptr;
+  GDBusConnection* connection = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+  if (connection == nullptr) {
+    g_clear_error(&error);
+    return false;
+  }
+
+  GVariantBuilder options;
+  g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add(&options, "{sv}", "session_handle_token",
+                        g_variant_new_string(next_portal_token().c_str()));
+  GVariant* reply = g_dbus_connection_call_sync(
+      connection, kPortalBus, kPortalPath, kGlobalShortcutsInterface, "CreateSession",
+      g_variant_new("(a{sv})", &options), G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 3000,
+      nullptr, &error);
+  if (reply == nullptr) {
+    logger()->debug("GlobalShortcuts CreateSession failed: {}",
+                    error != nullptr ? error->message : "unknown error");
+    g_clear_error(&error);
+    g_object_unref(connection);
+    return false;
+  }
+  const char* handle = nullptr;
+  g_variant_get(reply, "(&o)", &handle);
+  state.session_handle = handle != nullptr ? handle : "";
+  g_variant_unref(reply);
+  if (state.session_handle.empty()) {
+    g_object_unref(connection);
+    return false;
+  }
+  state.connection = connection;
+  state.activated_subscription = g_dbus_connection_signal_subscribe(
+      connection, kPortalBus, kGlobalShortcutsInterface, "Activated", state.session_handle.c_str(),
+      nullptr, G_DBUS_SIGNAL_FLAGS_NONE, &portal_activated, nullptr, nullptr);
+  return true;
+}
+
+Result<void> portal_register_global_shortcut(const std::string& accelerator,
+                                             std::function<void()> handler) {
+  PortalState& state = portal_state();
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.handlers.find(accelerator) != state.handlers.end()) {
+      return unexpected(
+          Error::invalid_args("shortcut `" + accelerator + "` is already registered"));
+    }
+  }
+  if (!ensure_portal_session()) {
+    return unexpected(
+        Error::unsupported("xdg-desktop-portal GlobalShortcuts is not available on this desktop"));
+  }
+
+  auto parsed = parse_accelerator(accelerator);
+  if (!parsed) return unexpected(parsed.error());
+  const std::string trigger = portal_trigger(*parsed);
+
+  GVariantBuilder shortcuts;
+  g_variant_builder_init(&shortcuts, G_VARIANT_TYPE("a(sa{sv})"));
+  g_variant_builder_open(&shortcuts, G_VARIANT_TYPE("(sa{sv})"));
+  g_variant_builder_add(&shortcuts, "s", accelerator.c_str());
+  g_variant_builder_open(&shortcuts, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add(&shortcuts, "{sv}", "description",
+                        g_variant_new_string(accelerator.c_str()));
+  if (!trigger.empty()) {
+    g_variant_builder_add(&shortcuts, "{sv}", "preferred_trigger",
+                          g_variant_new_string(trigger.c_str()));
+  }
+  g_variant_builder_close(&shortcuts);
+  g_variant_builder_close(&shortcuts);
+
+  GVariantBuilder options;
+  g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add(&options, "{sv}", "handle_token",
+                        g_variant_new_string(next_portal_token().c_str()));
+
+  GError* error = nullptr;
+  GVariant* reply = g_dbus_connection_call_sync(
+      state.connection, kPortalBus, kPortalPath, kGlobalShortcutsInterface, "BindShortcuts",
+      g_variant_new("(oa(sa{sv})sa{sv})", state.session_handle.c_str(), &shortcuts, "", &options),
+      G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &error);
+  if (reply == nullptr) {
+    const std::string message = error != nullptr ? error->message : "BindShortcuts failed";
+    g_clear_error(&error);
+    return unexpected(Error::runtime("failed to bind the global shortcut: " + message));
+  }
+  const char* request_handle = nullptr;
+  g_variant_get(reply, "(&o)", &request_handle);
+  const std::string request_path = request_handle != nullptr ? request_handle : "";
+  g_variant_unref(reply);
+
+  PortalResponseContext response;
+  const guint subscription = g_dbus_connection_signal_subscribe(
+      state.connection, kPortalBus, kRequestInterface, "Response", request_path.c_str(), nullptr,
+      G_DBUS_SIGNAL_FLAGS_NONE, &portal_response, &response, nullptr);
+  const gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (!response.done && g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(nullptr, FALSE);
+    g_usleep(1000);
+  }
+  g_dbus_connection_signal_unsubscribe(state.connection, subscription);
+  if (!response.done || response.response != 0) {
+    return unexpected(Error::unsupported(
+        "the desktop portal rejected or did not answer the global shortcut binding"));
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.handlers[accelerator] = std::move(handler);
+  }
+  return {};
+}
+
+Result<void> portal_unregister_global_shortcut(const std::string& accelerator) {
+  PortalState& state = portal_state();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  auto it = state.handlers.find(accelerator);
+  if (it == state.handlers.end()) {
+    return unexpected(Error::not_found("shortcut `" + accelerator + "` is not registered"));
+  }
+  // The portal has no unbind method; dropping the handler keeps the binding
+  // alive until the session is closed.
+  state.handlers.erase(it);
+  return {};
+}
+
+void portal_unregister_all_global_shortcuts() {
+  PortalState& state = portal_state();
+  GDBusConnection* connection = nullptr;
+  std::string session;
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    connection = state.connection;
+    session = state.session_handle;
+    state.handlers.clear();
+    if (state.activated_subscription != 0 && connection != nullptr) {
+      g_dbus_connection_signal_unsubscribe(connection, state.activated_subscription);
+      state.activated_subscription = 0;
+    }
+    state.connection = nullptr;
+    state.session_handle.clear();
+  }
+  if (connection == nullptr) return;
+  if (!session.empty()) {
+    GError* error = nullptr;
+    GVariant* reply = g_dbus_connection_call_sync(connection, kPortalBus, session.c_str(),
+                                                  kSessionInterface, "Close", nullptr, nullptr,
+                                                  G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &error);
+    if (reply != nullptr) {
+      g_variant_unref(reply);
+    } else {
+      g_clear_error(&error);
+    }
+  }
+  g_object_unref(connection);
+}
+
+}  // namespace
+
+#endif  // GDK_WINDOWING_WAYLAND
 
 Result<void> register_global_shortcut(const std::string& accelerator,
                                       std::function<void()> handler) {
-  (void)accelerator;
-  (void)handler;
-  return unexpected(Error::unsupported("built without X11 support"));
+#if defined(TAURI_HAS_X11)
+  if (x11_available()) return x11_register_global_shortcut(accelerator, std::move(handler));
+#endif
+#if defined(GDK_WINDOWING_WAYLAND)
+  if (wayland_display_available()) {
+    return portal_register_global_shortcut(accelerator, std::move(handler));
+  }
+#endif
+  return unexpected(Error::unsupported(
+      "global shortcuts require X11 or a Wayland xdg-desktop-portal GlobalShortcuts backend"));
 }
 
 Result<void> unregister_global_shortcut(const std::string& accelerator) {
-  (void)accelerator;
-  return unexpected(Error::unsupported("built without X11 support"));
+#if defined(TAURI_HAS_X11)
+  if (x11_available()) return x11_unregister_global_shortcut(accelerator);
+#endif
+#if defined(GDK_WINDOWING_WAYLAND)
+  if (wayland_display_available()) return portal_unregister_global_shortcut(accelerator);
+#endif
+  return unexpected(Error::unsupported(
+      "global shortcuts require X11 or a Wayland xdg-desktop-portal GlobalShortcuts backend"));
 }
 
-void unregister_all_global_shortcuts() {}
-
-#endif  // TAURI_HAS_X11
+void unregister_all_global_shortcuts() {
+#if defined(TAURI_HAS_X11)
+  x11_unregister_all_global_shortcuts();
+#endif
+#if defined(GDK_WINDOWING_WAYLAND)
+  portal_unregister_all_global_shortcuts();
+#endif
+}
 
 Result<void> set_window_menu(void* native_window, const Menu& menu, MenuClickCallback callback) {
   GtkWidget* window = static_cast<GtkWidget*>(native_window);

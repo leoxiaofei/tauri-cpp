@@ -6,7 +6,8 @@ add_executable(tauri_tests
   test_path.cpp
   test_plugins.cpp
   test_menu.cpp
-  test_updater.cpp)
+  test_updater.cpp
+  test_capabilities.cpp)
 target_link_libraries(tauri_tests PRIVATE tauri tauri_doctest)
 target_include_directories(tauri_tests PRIVATE "${PROJECT_SOURCE_DIR}/include"
                                                    "${PROJECT_SOURCE_DIR}/src")
@@ -36,6 +37,7 @@ if(TAURI_ENABLE_GUI_TESTS AND TARGET HelloTauri)
     WORKING_DIRECTORY $<TARGET_FILE_DIR:HelloTauri>)
   set_tests_properties(hello_selftest PROPERTIES TIMEOUT 90 LABELS "gui")
 endif()
+
 
 
 
