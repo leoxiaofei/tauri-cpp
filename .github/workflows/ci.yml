@@ -81,7 +81,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DTAURI_BUILD_TESTS=ON
           -DTAURI_BUILD_EXAMPLES=ON
-          -DTAURI_BUILD_BENCHMARKS=OFF
+          -DTAURI_BUILD_BENCHMARKS=ON
 
       - name: Build
         shell: pwsh
@@ -91,6 +91,20 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
 
+      - name: Benchmark
+        if: matrix.build_type == 'Release'
+        shell: pwsh
+        run: build/bench/tauri_bench.exe --out=bench-results/tauri_bench.json
+
+      - name: Upload benchmark results
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-windows
+          path: bench-results/tauri_bench.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Package
         if: matrix.build_type == 'Release'
@@ -153,13 +167,27 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DTAURI_BUILD_TESTS=ON
           -DTAURI_BUILD_EXAMPLES=ON
-          -DTAURI_BUILD_BENCHMARKS=OFF
+          -DTAURI_BUILD_BENCHMARKS=ON
 
       - name: Build
         run: cmake --build build --config ${{ matrix.build_type }} -j 4
 
       - name: Test
         run: ctest --test-dir build --output-on-failure -C ${{ matrix.build_type }}
+
+      - name: Benchmark
+        if: matrix.build_type == 'Release'
+        run: ./build/bench/tauri_bench --out=bench-results/tauri_bench.json
+
+      - name: Upload benchmark results
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-macos
+          path: bench-results/tauri_bench.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Package
         if: matrix.build_type == 'Release'
@@ -226,7 +254,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DTAURI_BUILD_TESTS=ON
           -DTAURI_BUILD_EXAMPLES=ON
-          -DTAURI_BUILD_BENCHMARKS=OFF
+          -DTAURI_BUILD_BENCHMARKS=ON
 
       - name: Build
         run: cmake --build build --config ${{ matrix.build_type }} -j 4
@@ -241,6 +269,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb
           cd build/examples/hello
           WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a ./HelloTauri --self-test
+
+      - name: Benchmark
+        if: matrix.build_type == 'Release'
+        run: ./build/bench/tauri_bench --out=bench-results/tauri_bench.json
+
+      - name: Upload benchmark results
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-linux
+          path: bench-results/tauri_bench.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
 
       - name: Package
         if: matrix.build_type == 'Release'
@@ -267,6 +309,8 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 14
+
+
 
 
 

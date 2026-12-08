@@ -20,7 +20,7 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 option(TAURI_BUILD_TESTS "Build the test suite" ON)
 option(TAURI_BUILD_EXAMPLES "Build the example applications" ON)
-option(TAURI_BUILD_BENCHMARKS "Build the benchmarks (Windows only)" OFF)
+option(TAURI_BUILD_BENCHMARKS "Build the IPC benchmarks" OFF)
 option(TAURI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(TAURI_ENABLE_PACKAGING "Generate installable packages for the example application" ON)
 
@@ -70,11 +70,7 @@ if(TAURI_BUILD_TESTS)
 endif()
 
 if(TAURI_BUILD_BENCHMARKS)
-  if(WIN32)
-    add_subdirectory(bench)
-  else()
-    message(STATUS "  benchmarks      : skipped (Windows only)")
-  endif()
+  add_subdirectory(bench)
 endif()
 
 message(STATUS "tauri-cpp ${PROJECT_VERSION} configured")
@@ -88,5 +84,7 @@ if(TAURI_ENABLE_PACKAGING AND TAURI_BUILD_EXAMPLES)
   include(TauriPackaging)
 endif()
 message(STATUS "  benchmarks      : ${TAURI_BUILD_BENCHMARKS}")
+
+
 
 

@@ -13,9 +13,17 @@
 
 #include <tauri/tauri.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#include <sys/utsname.h>
+#else
+#include <sys/utsname.h>
+#endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -26,6 +34,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -50,6 +59,8 @@ std::uint64_t now_ns() {
       std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch())
           .count());
 }
+
+#if defined(_WIN32)
 
 std::string wide_to_utf8(const wchar_t* text) {
   if (text == nullptr) return {};
@@ -88,10 +99,106 @@ std::string os_version() {
   return name + " (build " + build + ")";
 }
 
+#elif defined(__APPLE__)
+
+std::string sysctl_string(const char* name) {
+  char buffer[512]{};
+  std::size_t size = sizeof(buffer);
+  if (sysctlbyname(name, buffer, &size, nullptr, 0) != 0) return {};
+  return std::string(buffer, size > 0 ? size - 1 : 0);
+}
+
+std::string cpu_name() {
+  std::string brand = sysctl_string("machdep.cpu.brand_string");
+  if (brand.empty()) brand = sysctl_string("hw.model");
+  return brand;
+}
+
+std::string os_version() {
+  std::string product = sysctl_string("kern.osproductversion");
+  struct utsname info {};
+  const std::string release = uname(&info) == 0 ? info.release : "";
+  if (product.empty()) product = release;
+  return "macOS " + product + " (Darwin " + release + ")";
+}
+
+#else
+
+std::string trim_copy(std::string text) {
+  const auto not_space = [](unsigned char character) { return !std::isspace(character); };
+  text.erase(text.begin(), std::find_if(text.begin(), text.end(), not_space));
+  text.erase(std::find_if(text.rbegin(), text.rend(), not_space).base(), text.end());
+  return text;
+}
+
+std::string cpu_name() {
+  std::ifstream cpuinfo("/proc/cpuinfo");
+  std::string line;
+  while (std::getline(cpuinfo, line)) {
+    if (line.rfind("model name", 0) != 0 && line.rfind("Model", 0) != 0) continue;
+    const std::size_t colon = line.find(':');
+    if (colon != std::string::npos) return trim_copy(line.substr(colon + 1));
+  }
+  struct utsname info {};
+  if (uname(&info) == 0) return info.machine;
+  return "unknown";
+}
+
+std::string os_version() {
+  std::ifstream release("/etc/os-release");
+  std::string line;
+  while (std::getline(release, line)) {
+    if (line.rfind("PRETTY_NAME=", 0) != 0) continue;
+    std::string value = line.substr(12);
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+      value = value.substr(1, value.size() - 2);
+    }
+    return value;
+  }
+  struct utsname info {};
+  if (uname(&info) == 0) return std::string(info.sysname) + " " + info.release;
+  return "unknown";
+}
+
+#endif
+
+std::string toolchain_name() {
+#if defined(_MSC_VER)
+  return "MSVC " + std::to_string(_MSC_VER);
+#elif defined(__clang__)
+  return std::string("Clang ") + __clang_version__;
+#elif defined(__GNUC__)
+  return "GCC " + std::to_string(__GNUC__) + "." + std::to_string(__GNUC_MINOR__) + "." +
+         std::to_string(__GNUC_PATCHLEVEL__);
+#else
+  return "unknown";
+#endif
+}
+
+std::string escape_json(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char character : text) {
+    switch (character) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: out.push_back(character); break;
+    }
+  }
+  return out;
+}
+
 std::string utc_timestamp() {
   std::time_t now = std::time(nullptr);
   std::tm utc{};
+#if defined(_WIN32)
   gmtime_s(&utc, &now);
+#else
+  gmtime_r(&now, &utc);
+#endif
   std::ostringstream out;
   out << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
   return out.str();
@@ -211,9 +318,9 @@ int main(int argc, char** argv) {
   }
 
   std::ostringstream json;
-  json << "{\n  \"toolchain\": \"MSVC " << _MSC_VER << "\",\n";
-  json << "  \"cpu\": \"" << cpu_name() << "\",\n";
-  json << "  \"os\": \"" << os_version() << "\",\n";
+  json << "{\n  \"toolchain\": \"" << escape_json(toolchain_name()) << "\",\n";
+  json << "  \"cpu\": \"" << escape_json(cpu_name()) << "\",\n";
+  json << "  \"os\": \"" << escape_json(os_version()) << "\",\n";
   json << "  \"timestamp_utc\": \"" << utc_timestamp() << "\",\n";
   json << "  \"benchmarks\": [\n";
   for (std::size_t index = 0; index < results.size(); ++index) {
@@ -230,7 +337,8 @@ int main(int argc, char** argv) {
 
   if (!output_path.empty()) {
     std::error_code error;
-    std::filesystem::create_directories(std::filesystem::path(output_path).parent_path(), error);
+    const std::filesystem::path parent = std::filesystem::path(output_path).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, error);
     std::ofstream output(output_path, std::ios::binary | std::ios::trunc);
     if (output) output << json.str();
   }

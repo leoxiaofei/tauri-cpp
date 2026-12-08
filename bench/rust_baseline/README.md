@@ -1,8 +1,8 @@
 # Rust baseline benchmark (`bench/rust_baseline`)
 
 A standalone Rust binary that establishes the baseline for the tauri-cpp
-JSON / IPC hot path. It implements the exact workload that the C++ counterpart,
-**`bench/bench_ipc.cpp`, will mirror — that file is not written yet.**
+JSON / IPC hot path. It implements the same workload as the C++ counterpart, `bench/bench_ipc.cpp`
+(the C++ benchmark builds on all three platforms; this baseline needs cargo).
 
 The purpose is a fair comparison, not an absolute number: build this and the C++
 benchmark on the same machine, run them in the same session, with the same
@@ -161,3 +161,4 @@ Across four consecutive runs on this machine the spread was roughly 700–719
 ns/op for `json_decode`, 300–304 ns/op for `json_encode`, and 1059–1094 ns/op
 for `command_dispatch`. These numbers are indicative only; rerun on the actual
 comparison machine.
+

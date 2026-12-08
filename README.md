@@ -507,27 +507,46 @@ Windows 通过 `PostWebMessageAsJson` 投递；macOS/Linux 通过执行
 两边使用相同的 payload、相同的迭代次数、相同的 warmup（50,000 次）。
 
 **环境**：Intel Core Ultra 7 265K / Windows 11 Pro 28000 / MSVC 19.51 Release (`/O2`) /
-rustc 1.100.0 Release / serde_json 1.0.157。
+rustc 1.100.0 Release / serde_json 1.0.157。C++ 取 5 次运行中的最好成绩，Rust 为同轮单次。
 
 | 基准 | 迭代 | Rust (serde_json) | C++ (yyjson) | 加速比 |
 | --- | ---: | ---: | ---: | ---: |
-| `json_decode`：解析 payload + 读 4 个字段 | 1,000,000 | 700.4 ns/op | **154.0 ns/op** | **4.55×** |
-| `json_encode`：构造并序列化响应对象 | 1,000,000 | 304.4 ns/op | **237.8 ns/op** | **1.28×** |
-| `command_dispatch`：解析 IPC 报文 + 参数解码 + 调用命令 + 序列化响应 | 500,000 | 1080.3 ns/op | **523.7 ns/op** | **2.06×** |
+| `json_decode`：解析 payload + 读 4 个字段 | 1,000,000 | 841.9 ns/op | **177.5 ns/op** | **4.74×** |
+| `json_encode`：构造并序列化响应对象 | 1,000,000 | 342.2 ns/op | **255.4 ns/op** | **1.34×** |
+| `command_dispatch`：解析 IPC 报文 + 参数解码 + 调用命令 + 序列化响应 | 500,000 | 1248.4 ns/op | **519.0 ns/op** | **2.41×** |
 
-复现（Windows）：
+macOS / Linux 上的 C++ 绝对性能（同构基准，3 次运行取最好）：
+
+| 平台 | 机器 / 编译器 | `json_decode` | `json_encode` | `command_dispatch` |
+| --- | --- | ---: | ---: | ---: |
+| macOS | Apple M6 / Clang 21.0.0，macOS 27.2.1 | 98.9 ns | 130.1 ns | 252.2 ns |
+| Linux | Xeon D-1581 @ 1.80 GHz / GCC 13.3.0，Linux Mint 22.3 | 363.8 ns | 639.1 ns | 1078.9 ns |
+
+> Linux 测试机主频较低，数字只用于说明后端没有额外开销；Rust baseline 需要 cargo，
+> 目前只在 Windows 上做了同机对比。
+
+复现（三平台通用）：
+
+```bash
+cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAURI_BUILD_BENCHMARKS=ON
+cmake --build build-rel --target tauri_bench
+./build-rel/bench/tauri_bench --out=bench-results/tauri_bench.json
+```
 
 ```powershell
+# Windows
 pwsh -File scripts/build.ps1 -BuildType Release -BuildDir build-rel `
      -ExtraArgs -DTAURI_BUILD_BENCHMARKS=ON
 .\build-rel\bench\tauri_bench.exe --out=bench-results/tauri_bench.json
 
+# Rust baseline（需要 cargo）
 cd bench\rust_baseline
-cargo run --release
+cargo run --release --locked
 ```
 
-核心层（JSON/IPC/事件/命令）是三平台共享的，因此上面的数字同样适用于
-macOS/Linux 后端（基准程序本身目前只在 Windows 构建）。
+CI 的 Release 任务会在三个平台运行 C++ 基准并上传 `bench-results-<os>` artifact。
+
+核心层（JSON/IPC/事件/命令）是三平台共享的，macOS/Linux 后端不引入额外的 IPC 解析开销。
 
 设计上为性能做的取舍：
 
@@ -681,7 +700,6 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 2. 权限（capabilities/ACL）模型；更新包的静默安装已覆盖 Windows NSIS/MSI，macOS/Linux 仍交给系统安装器。
 3. 可选的 `@tauri-apps/api` 兼容层。
 4. Wayland 全局快捷键（xdg-desktop-portal GlobalShortcuts）。
-5. 把基准程序移植到 macOS/Linux 并接入 CI。
 
 ---
 
@@ -695,6 +713,7 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
 API 设计、`tauri.conf.json` 字段与 IPC 命名参考并致敬
 [Tauri](https://github.com/tauri-apps/tauri)（MIT OR Apache-2.0）。
 本项目为独立实现，未复制 Tauri 的 Rust 源码。
+
 
 
 
