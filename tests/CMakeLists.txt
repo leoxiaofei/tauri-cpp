@@ -37,7 +37,10 @@ if(TAURI_ENABLE_GUI_TESTS AND TARGET HelloTauri)
     WORKING_DIRECTORY $<TARGET_FILE_DIR:HelloTauri>)
   set_tests_properties(hello_selftest PROPERTIES TIMEOUT 90 LABELS "gui")
 endif()
-
-
-
-
+# Regression test: embedded asset table keys must stay raw paths.
+if(TARGET tauri_asset_embed)
+  add_test(
+    NAME asset_embed_raw_keys
+    COMMAND ${CMAKE_COMMAND} -DEMBED_EXE=$<TARGET_FILE:tauri_asset_embed> -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/asset_embed_test.cmake")
+endif()

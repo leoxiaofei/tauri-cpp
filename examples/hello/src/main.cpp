@@ -167,6 +167,10 @@ int main(int argc, char** argv) {
             const report = (m) => window.__TAURI__.invoke('self_test_report', { message: m });
             const fail = (m) => window.__TAURI__.invoke('self_test_fail', { message: m });
             try {
+              const bodyText = document.body ? document.body.innerText.trim() : '';
+              if (bodyText.indexOf('Not Found') === 0) {
+                throw new Error('the asset server returned Not Found');
+              }
               const greeting = await window.__TAURI__.invoke('greet', { name: 'Tauri' });
               await report('greet -> ' + greeting);
 

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -38,6 +39,22 @@ std::string escape_identifier(std::string text) {
   }
   if (!text.empty() && text.front() >= '0' && text.front() <= '9') text.insert(text.begin(), '_');
   return text;
+}
+
+std::string escape_cpp_string(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char character : text) {
+    switch (character) {
+      case '\\': out += "\\\\"; break;
+      case '"': out += "\\\""; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: out.push_back(character); break;
+    }
+  }
+  return out;
 }
 
 std::string read_file(const fs::path& path) {
@@ -72,7 +89,7 @@ void emit_assets(std::ostream& out, const Options& options,
   out << "  static const std::unordered_map<std::string, std::string> table = {\n";
   index = 0;
   for (const auto& [relative, path] : assets) {
-    out << "      {\"" << escape_identifier(relative) << "\",\n";
+    out << "      {\"" << escape_cpp_string(relative) << "\",\n";
     out << "       std::string(reinterpret_cast<const char*>(tauri_asset_" << index
         << "), sizeof(tauri_asset_" << index << "))},\n";
     ++index;
