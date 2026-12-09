@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -105,11 +106,47 @@ bool is_core_module(std::string_view module) {
   return false;
 }
 
+bool contains(std::initializer_list<std::string_view> values, std::string_view needle) {
+  for (const auto value : values) {
+    if (normalize_name(value) == normalize_name(needle)) return true;
+  }
+  return false;
+}
+
+/// `core:default` (and `core:<module>:default`) only grants read-only / user
+/// initiated commands, matching Tauri's safe default subsets.
+bool is_core_default_command(std::string_view module, std::string_view command) {
+  if (module == "app") {
+    return contains({"version", "name", "identifier", "tauri_version"}, command);
+  }
+  if (module == "event") {
+    return contains({"listen", "unlisten", "emit", "emit_to"}, command);
+  }
+  if (module == "window") {
+    return contains({"title", "inner_size", "outer_position", "scale_factor", "theme",
+                     "is_visible", "is_resizable", "is_decorated", "is_always_on_top",
+                     "is_fullscreen", "is_maximized", "is_minimized", "has_menu", "all",
+                     "start_dragging"},
+                    command);
+  }
+  if (module == "webview") return command == "url";
+  if (module == "path") return command == "resolve";
+  return false;
+}
+
+/// `fs:default` grants read-only commands, always constrained by the built-in
+/// app-data scope (see allows_path below).
+bool is_fs_default_command(std::string_view command) {
+  return contains({"read_text_file", "read_binary_file", "exists", "metadata", "read_dir",
+                   "canonicalize"},
+                  command);
+}
+
 /// Does `permission` (an identifier) grant command `id`?
 bool permission_grants(std::string_view permission, const CommandId& id) {
   if (permission == "*") return true;
   if (!id.plugin) return true;  // application commands are allowed by default
-  if (permission == "core:default") return is_core_module(id.plugin_name);
+  if (permission == "core:default") return is_core_default_command(id.plugin_name, id.command);
 
   const std::size_t colon = permission.find(':');
   if (colon == std::string_view::npos) return false;
@@ -122,7 +159,7 @@ bool permission_grants(std::string_view permission, const CommandId& id) {
     const std::string_view permission_name = rest.substr(second + 1);
     if (core_module != id.plugin_name) return false;
     if (!is_core_module(core_module)) return false;
-    if (permission_name == "default") return true;
+    if (permission_name == "default") return is_core_default_command(core_module, id.command);
     if (permission_name.rfind("allow-", 0) == 0) {
       return normalize_name(permission_name.substr(6)) == normalize_name(id.command);
     }
@@ -130,7 +167,10 @@ bool permission_grants(std::string_view permission, const CommandId& id) {
   }
 
   if (module != id.plugin_name) return false;
-  if (rest == "default") return true;
+  if (rest == "default") {
+    if (module == "fs") return is_fs_default_command(id.command);
+    return true;
+  }
   if (rest.rfind("allow-", 0) == 0) {
     return normalize_name(rest.substr(6)) == normalize_name(id.command);
   }
@@ -248,7 +288,7 @@ std::string expand_pattern(std::string_view pattern, const path::PathResolver& r
 }
 
 std::string normalize_path(const std::filesystem::path& path) {
-  std::string text = path.generic_string();
+  std::string text = path.lexically_normal().generic_string();
   std::string result;
   result.reserve(text.size());
   bool previous_slash = false;
@@ -263,6 +303,19 @@ std::string normalize_path(const std::filesystem::path& path) {
   }
   while (result.size() > 1 && result.back() == '/') result.pop_back();
   return result;
+}
+
+/// Tauri-like built-in scope applied to `fs:default` (read-only access to app
+/// owned directories and bundled resources).
+const PathScope& default_fs_scope() {
+  static const PathScope scope = [] {
+    PathScope result;
+    result.allow = {"$APPDATA",  "$APPDATA/**",  "$APPLOCALDATA", "$APPLOCALDATA/**",
+                    "$APPCACHE", "$APPCACHE/**", "$APPLOG",       "$APPLOG/**",
+                    "$RESOURCE", "$RESOURCE/**"};
+    return result;
+  }();
+  return scope;
 }
 
 bool scope_matches(const PathScope& scope, const std::filesystem::path& path,
@@ -382,9 +435,17 @@ std::optional<bool> CapabilitySet::allows_path(std::string_view command, std::st
   bool allowed = false;
   for (const auto& capability : capabilities_) {
     if (!capability.applies_to_window(window)) continue;
-    // An unscoped grant makes the path unrestricted.
     for (const auto& permission : capability.permissions) {
-      if (permission_grants(permission, id)) return std::nullopt;
+      if (!permission_grants(permission, id)) continue;
+      if (permission == "fs:default") {
+        // Explicitly opted into the built-in read-only scope.
+        saw_scope = true;
+        if (scope_matches(default_fs_scope(), path, resolver)) allowed = true;
+        continue;
+      }
+      // Any other unscoped grant (e.g. `fs:allow-read-text-file` or `*`) is
+      // intentionally unrestricted.
+      return std::nullopt;
     }
     for (const auto& scoped : capability.scoped) {
       if (!permission_grants(scoped.identifier, id)) continue;

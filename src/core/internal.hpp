@@ -196,6 +196,16 @@ std::string make_event_message(const EmitArgs& args, const std::vector<std::uint
 /// The JS initialization script installed into every webview.
 std::string default_initialization_script(const std::string& invoke_key);
 
+/// Whether `url` is an origin this app trusts for IPC and navigation: the
+/// asset origin, configured dev URL, configured window URLs, or a registered
+/// custom scheme origin.
+bool is_same_origin(std::string_view url, std::string_view origin);
+bool is_trusted_ipc_origin(std::string_view url, const Config& config,
+                           const std::unordered_map<std::string, UriSchemeHandler>& schemes = {});
+
+/// Inserts the configured CSP as a `<meta>` tag into an HTML asset response.
+std::string apply_asset_csp(std::string body, const Config& config);
+
 /// The `http(s)://tauri.localhost/` origin used for app assets.
 std::string asset_origin(const Config& config);
 

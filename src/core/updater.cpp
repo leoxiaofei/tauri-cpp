@@ -43,18 +43,23 @@ std::string substitute_endpoint(const std::string& endpoint, const UpdaterConfig
   return url;
 }
 
-std::string url_file_name(const std::string& url) {
-  std::size_t end = url.find_last_of("?#");
-  std::string path = end == std::string::npos ? url : url.substr(0, end);
-  const std::size_t slash = path.find_last_of("/\\");
-  std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+std::string sanitize_file_name(std::string_view name) {
   std::string sanitized;
+  sanitized.reserve(name.size());
   for (char character : name) {
     const bool allowed = std::isalnum(static_cast<unsigned char>(character)) || character == '.' ||
                          character == '-' || character == '_';
     sanitized.push_back(allowed ? character : '_');
   }
   return sanitized;
+}
+
+std::string url_file_name(const std::string& url) {
+  std::size_t end = url.find_last_of("?#");
+  std::string path = end == std::string::npos ? url : url.substr(0, end);
+  const std::size_t slash = path.find_last_of("/\\");
+  std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+  return sanitize_file_name(name);
 }
 
 std::vector<std::uint64_t> numeric_parts(std::string_view version) {
@@ -261,7 +266,10 @@ Result<std::filesystem::path> Updater::download_and_verify(const UpdateInfo& inf
   std::filesystem::create_directories(target_directory, error);
 
   std::string file_name = url_file_name(info.url);
-  if (file_name.empty()) file_name = "update-" + info.version + ".bin";
+  if (file_name.empty()) {
+    const std::string version = sanitize_file_name(info.version);
+    file_name = version.empty() ? "update.bin" : "update-" + version + ".bin";
+  }
   const std::filesystem::path destination = target_directory / file_name;
 
   auto downloaded = detail::http_download(info.url, destination);

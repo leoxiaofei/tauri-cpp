@@ -37,6 +37,10 @@ std::filesystem::path executable_directory() {
   return executable.has_parent_path() ? executable.parent_path() : std::filesystem::current_path();
 }
 
+void log_ui_result(const char* action, const Result<void>& result) {
+  if (!result) logger()->warn("failed to {}: {}", action, result.error().message());
+}
+
 }  // namespace
 
 namespace detail {
@@ -360,7 +364,20 @@ void AppHandle::plugin(PluginRef plugin) const {
     core_->commands.insert(full_name, invoker);
   }
   const auto script = plugin->initialization_script();
-  if (!script.empty()) core_->initialization_scripts.push_back(script);
+  if (!script.empty()) {
+    core_->initialization_scripts.push_back(script);
+    std::vector<std::shared_ptr<detail::WebviewCore>> existing;
+    {
+      std::lock_guard<std::mutex> lock(core_->mutex);
+      for (const auto& [label, webview] : core_->webviews) {
+        (void)label;
+        if (webview) existing.push_back(webview);
+      }
+    }
+    for (const auto& webview : existing) {
+      async_runtime::run_on_main_thread([webview, script] { webview->eval(script); });
+    }
+  }
   core_->plugins.push_back(std::move(plugin));
 }
 
@@ -408,7 +425,7 @@ void AppHandle::set_menu(Menu menu) const {
   auto core = core_;
   async_runtime::run_on_main_thread([core]() {
     if (core->menu.empty()) {
-      detail::remove_app_menu();
+      log_ui_result("remove the application menu", detail::remove_app_menu());
       return;
     }
     std::weak_ptr<detail::AppCore> weak = core;
@@ -418,7 +435,9 @@ void AppHandle::set_menu(Menu menu) const {
     if (!result) {
       logger()->warn("failed to install the application menu: {}", result.error().message());
     }
-    if (!core->menu_visible) detail::set_app_menu_visible(false);
+    if (!core->menu_visible) {
+      log_ui_result("hide the application menu", detail::set_app_menu_visible(false));
+    }
   });
 }
 
@@ -426,21 +445,24 @@ void AppHandle::remove_menu() const {
   if (!core_) return;
   core_->menu = Menu();
   auto core = core_;
-  async_runtime::run_on_main_thread([core]() { detail::remove_app_menu(); });
+  async_runtime::run_on_main_thread(
+      [core]() { log_ui_result("remove the application menu", detail::remove_app_menu()); });
 }
 
 void AppHandle::show_menu() const {
   if (!core_) return;
   core_->menu_visible = true;
   auto core = core_;
-  async_runtime::run_on_main_thread([core]() { detail::set_app_menu_visible(true); });
+  async_runtime::run_on_main_thread(
+      [core]() { log_ui_result("show the application menu", detail::set_app_menu_visible(true)); });
 }
 
 void AppHandle::hide_menu() const {
   if (!core_) return;
   core_->menu_visible = false;
   auto core = core_;
-  async_runtime::run_on_main_thread([core]() { detail::set_app_menu_visible(false); });
+  async_runtime::run_on_main_thread(
+      [core]() { log_ui_result("hide the application menu", detail::set_app_menu_visible(false)); });
 }
 
 TrayIcon AppHandle::tray_by_id(std::string_view id) const {

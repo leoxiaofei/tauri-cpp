@@ -14,7 +14,9 @@
 // `JsonRef` string is a plain `std::string_view` into the owned document.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -92,7 +94,14 @@ class JsonRef {
       const auto u = yyjson_get_uint(value_);
       if (u <= static_cast<std::uint64_t>(INT64_MAX)) return static_cast<std::int64_t>(u);
     }
-    if (is_real()) return static_cast<std::int64_t>(yyjson_get_real(value_));
+    if (is_real()) {
+      const double number = yyjson_get_real(value_);
+      if (!std::isfinite(number) || number < static_cast<double>(INT64_MIN) ||
+          number > static_cast<double>(INT64_MAX)) {
+        throw Error::invalid_args("integer value is out of range");
+      }
+      return static_cast<std::int64_t>(number);
+    }
     throw Error::invalid_args(std::string("expected integer, found ") + type_name());
   }
 
@@ -102,7 +111,14 @@ class JsonRef {
       const auto i = yyjson_get_sint(value_);
       if (i >= 0) return static_cast<std::uint64_t>(i);
     }
-    if (is_real()) return static_cast<std::uint64_t>(yyjson_get_real(value_));
+    if (is_real()) {
+      const double number = yyjson_get_real(value_);
+      if (!std::isfinite(number) || number < 0.0 ||
+          number > static_cast<double>(UINT64_MAX)) {
+        throw Error::invalid_args("unsigned integer value is out of range");
+      }
+      return static_cast<std::uint64_t>(number);
+    }
     throw Error::invalid_args(std::string("expected unsigned integer, found ") + type_name());
   }
 
@@ -321,11 +337,25 @@ struct Codec<T, std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_v<T, b
   static Result<T> from_json(const JsonRef& v) {
     try {
       if constexpr (std::is_floating_point_v<T>) {
-        return static_cast<T>(v.as_f64());
+        const double number = v.as_f64();
+        if (!std::isfinite(number) || number > static_cast<double>(std::numeric_limits<T>::max()) ||
+            number < static_cast<double>(std::numeric_limits<T>::lowest())) {
+          return unexpected(Error::invalid_args("number is out of range for target type"));
+        }
+        return static_cast<T>(number);
       } else if constexpr (std::is_signed_v<T>) {
-        return static_cast<T>(v.as_i64());
+        const auto number = v.as_i64();
+        if (number < static_cast<std::int64_t>(std::numeric_limits<T>::min()) ||
+            number > static_cast<std::int64_t>(std::numeric_limits<T>::max())) {
+          return unexpected(Error::invalid_args("integer is out of range for target type"));
+        }
+        return static_cast<T>(number);
       } else {
-        return static_cast<T>(v.as_u64());
+        const auto number = v.as_u64();
+        if (number > static_cast<std::uint64_t>(std::numeric_limits<T>::max())) {
+          return unexpected(Error::invalid_args("integer is out of range for target type"));
+        }
+        return static_cast<T>(number);
       }
     } catch (const Error& e) {
       return unexpected(e);
@@ -636,8 +666,13 @@ inline bool json_bool_or(const JsonRef& object, std::string_view key, bool defau
 
 inline std::int64_t json_int_or(const JsonRef& object, std::string_view key,
                                 std::int64_t default_value) {
-  if (auto v = object.get(key); v.is_number()) return v.as_i64();
-  return default_value;
+  auto v = object.get(key);
+  if (!v.is_number()) return default_value;
+  try {
+    return v.as_i64();
+  } catch (const Error&) {
+    return default_value;
+  }
 }
 
 inline double json_double_or(const JsonRef& object, std::string_view key, double default_value) {

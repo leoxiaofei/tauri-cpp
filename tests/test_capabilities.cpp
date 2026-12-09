@@ -141,6 +141,48 @@ TEST_CASE("fs scopes allow and deny paths") {
           .has_value());
 }
 
+TEST_CASE("fs scope normalizes parent traversal") {
+  auto config = parse_config(R"({
+    "productName": "CapabilityTest",
+    "app": {
+      "security": {
+        "capabilities": [
+          { "identifier": "main", "windows": ["main"], "permissions": [
+            { "identifier": "fs:allow-read-text-file",
+              "allow": [{ "path": "$TEMP" }, { "path": "$TEMP/**" }] }
+          ] }
+        ]
+      }
+    }
+  })");
+  const tauri::CapabilitySet capabilities = tauri::CapabilitySet::from_config(config);
+  const tauri::path::PathResolver resolver("CapabilityTest", "0.1.0");
+  const auto escaping = resolver.temp_dir() / ".." / "secret.txt";
+  auto decision = capabilities.allows_path("plugin:fs|read_text_file", "main", escaping, resolver);
+  REQUIRE(decision.has_value());
+  CHECK_FALSE(*decision);
+}
+
+TEST_CASE("default permissions are constrained") {
+  auto config = parse_config(R"({
+    "app": { "security": { "capabilities": [
+      { "identifier": "main", "windows": ["main"], "permissions": ["core:default", "fs:default"] }
+    ] } }
+  })");
+  const tauri::CapabilitySet capabilities = tauri::CapabilitySet::from_config(config);
+  CHECK(capabilities.allows("plugin:window|title", "main"));
+  CHECK_FALSE(capabilities.allows("plugin:webview|eval", "main"));
+  CHECK_FALSE(capabilities.allows("plugin:app|exit", "main"));
+  CHECK(capabilities.allows("plugin:fs|read_text_file", "main"));
+  CHECK_FALSE(capabilities.allows("plugin:fs|write_text_file", "main"));
+
+  const tauri::path::PathResolver resolver("CapabilityTest", "0.1.0");
+  auto outside = capabilities.allows_path("plugin:fs|read_text_file", "main",
+                                          resolver.home_dir() / "secret.txt", resolver);
+  REQUIRE(outside.has_value());
+  CHECK_FALSE(*outside);
+}
+
 TEST_CASE("scope glob matcher") {
   CHECK(tauri::scope_pattern_matches("/tmp/**", "/tmp/a/b.txt"));
   CHECK(tauri::scope_pattern_matches("/tmp/*", "/tmp/a"));

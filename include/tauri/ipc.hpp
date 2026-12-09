@@ -125,7 +125,19 @@ class ResponseSender {
 class Request {
  public:
   Request() = default;
-  Request(JsonRef body, const HeaderMap* headers) : body_(body), headers_(headers) {}
+
+  /// Owns `document` and keeps `body` as a view into it. This is the zero-copy
+  /// path used by AppCore::handle_ipc_message; async commands can safely keep
+  /// a copy of the Request after the IPC parse document goes out of scope.
+  Request(Json document, JsonRef body, const HeaderMap* headers)
+      : document_(std::move(document)), body_(body), headers_(headers) {}
+
+  /// Compatibility constructor: copies the referenced value into an owned
+  /// document before creating the view.
+  Request(JsonRef body, const HeaderMap* headers)
+      : Request(own_document(body), JsonRef{}, headers) {
+    body_ = document_.ref();
+  }
 
   [[nodiscard]] JsonRef body() const noexcept { return body_; }
   [[nodiscard]] const HeaderMap& headers() const noexcept {
@@ -134,6 +146,18 @@ class Request {
   }
 
  private:
+  static Json own_document(const JsonRef& body) {
+    JsonWriter writer;
+    if (body.valid()) {
+      Codec<JsonRef>::to_json(writer, body);
+    } else {
+      writer.null();
+    }
+    auto parsed = Json::parse(writer.dump());
+    return parsed ? std::move(*parsed) : Json{};
+  }
+
+  Json document_;
   JsonRef body_;
   const HeaderMap* headers_ = nullptr;
 };

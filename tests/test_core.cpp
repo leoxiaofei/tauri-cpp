@@ -16,6 +16,8 @@
 #include "tauri/event.hpp"
 #include "tauri/state.hpp"
 
+#include "core/internal.hpp"
+
 using namespace tauri;
 
 namespace {
@@ -25,6 +27,8 @@ struct Counter {
 };
 
 TAURI_COMMAND(add_numbers, (int, a), (int, b)) { return a + b; }
+
+TAURI_ASYNC_COMMAND(async_add, (int, a), (int, b)) { return a + b; }
 
 TAURI_COMMAND(greeting, (std::string, name), (int, count)) {
   return std::string("Hello, ") + name + " x" + std::to_string(count);
@@ -47,7 +51,7 @@ TEST_CASE("state manager stores and retrieves typed state") {
   CHECK(state.get<Counter>()->value == 41);
   CHECK(state.try_get<Counter>().has_value());
   CHECK_FALSE(state.try_get<std::string>().has_value());
-  CHECK_THROWS(state.get<std::string>());
+  CHECK_THROWS((void)state.get<std::string>());
   CHECK(state.remove<Counter>());
   CHECK_FALSE(state.contains<Counter>());
 }
@@ -139,7 +143,8 @@ TEST_CASE("config rejects invalid documents") {
 namespace {
 
 struct Dispatch {
-  CommandRegistry registry = generate_handler<add_numbers, greeting, increment, ping>();
+  CommandRegistry registry =
+      generate_handler<add_numbers, async_add, greeting, increment, ping>();
   StateManager state;
   CommandContext context;
   std::vector<Response> responses;
@@ -202,7 +207,7 @@ TEST_CASE("async commands respond from the worker pool") {
   bool done = false;
   std::string body;
 
-  CommandRegistry registry = generate_handler<add_numbers>();
+  CommandRegistry registry = generate_handler<async_add>();
   CommandContext context;
   auto payload = Json::parse(R"({"a":20,"b":22})");
   REQUIRE(payload.has_value());
@@ -212,9 +217,49 @@ TEST_CASE("async commands respond from the worker pool") {
     done = true;
     cv.notify_all();
   });
-  registry.invoke("add_numbers", context, payload->ref(), sender);
+  registry.invoke("async_add", context, payload->ref(), sender);
 
   std::unique_lock<std::mutex> lock(mutex);
   CHECK(cv.wait_for(lock, std::chrono::seconds(5), [&] { return done; }));
   CHECK(body == "42");
+}
+
+TEST_CASE("numeric arguments are range checked") {
+  CHECK(from_json<std::uint8_t>(JsonRef{}).has_value() == false);
+  auto document = Json::parse(R"({"value":300})");
+  REQUIRE(document.has_value());
+  CHECK_FALSE(from_json<std::uint8_t>(document->ref().get("value")).has_value());
+  auto huge = Json::parse(R"({"value":1e300})");
+  REQUIRE(huge.has_value());
+  CHECK(json_int_or(huge->ref(), "value", 7) == 7);
+}
+
+TEST_CASE("plain-text error messages stay strings") {
+  const auto error = InvokeError::from_message("123");
+  CHECK(error.value().dump() == "\"123\"");
+}
+
+TEST_CASE("IPC origin helpers trust only configured origins") {
+  Config config;
+  config.build.dev_url = "http://localhost:5173";
+
+  CHECK(detail::is_same_origin("https://tauri.localhost/index.html", "https://tauri.localhost/"));
+  CHECK_FALSE(detail::is_same_origin("https://tauri.localhost.evil.test/index.html",
+                                     "https://tauri.localhost/"));
+  CHECK(detail::is_trusted_ipc_origin("http://localhost:5173/app", config));
+  CHECK_FALSE(detail::is_trusted_ipc_origin("https://evil.example/app", config));
+}
+
+TEST_CASE("asset CSP is injected into HTML responses") {
+  Config config;
+  config.app.security.csp = "default-src 'self'";
+  const std::string html = "<html><head><title>x</title></head><body></body></html>";
+
+  const auto injected = detail::apply_asset_csp(html, config);
+  CHECK(injected.find("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\">") !=
+        std::string::npos);
+  CHECK(injected.find("<head>") != std::string::npos);
+
+  config.app.security.dangerous_disable_asset_csp_modification = true;
+  CHECK(detail::apply_asset_csp(html, config) == html);
 }

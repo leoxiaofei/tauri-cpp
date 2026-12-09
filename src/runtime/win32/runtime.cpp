@@ -419,6 +419,13 @@ void WindowImpl::set_position(int x, int y) {
   SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+PhysicalPosition WindowImpl::inner_position() const {
+  if (hwnd_ == nullptr) return {};
+  POINT origin{0, 0};
+  ClientToScreen(hwnd_, &origin);
+  return PhysicalPosition{origin.x, origin.y};
+}
+
 PhysicalPosition WindowImpl::outer_position() const {
   if (hwnd_ == nullptr) return {};
   RECT rect{};
@@ -883,6 +890,17 @@ void WebViewHost::Impl::attach_handlers() {
   webview_->add_WebMessageReceived(
       Callback<ICoreWebView2WebMessageReceivedEventHandler>(
           [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            if (core_ == nullptr || core_->app == nullptr) return S_OK;
+            LPWSTR source = nullptr;
+            if (FAILED(args->get_Source(&source)) || source == nullptr) return S_OK;
+            const std::string origin = wide_to_utf8(source);
+            CoTaskMemFree(source);
+            if (!is_same_origin(origin, core_->current_url) &&
+                !is_trusted_ipc_origin(origin, core_->app->config,
+                                       core_->app->uri_scheme_protocols)) {
+              logger()->warn("rejected IPC message from untrusted origin: {}", origin);
+              return S_OK;
+            }
             LPWSTR message = nullptr;
             const HRESULT as_string = args->TryGetWebMessageAsString(&message);
             logger()->debug("WebMessageReceived: hr=0x{:08x}", static_cast<unsigned>(as_string));
@@ -1046,6 +1064,9 @@ bool WebViewHost::Impl::handle_web_resource(ICoreWebView2WebResourceRequestedEve
     }
   }
 
+  if (core_ != nullptr && core_->app != nullptr) {
+    body = apply_asset_csp(std::move(body), core_->app->config);
+  }
   IStream* stream =
       SHCreateMemStream(reinterpret_cast<const BYTE*>(body.data()), static_cast<UINT>(body.size()));
   const std::string headers = "Content-Type: " + mime +
@@ -1063,6 +1084,16 @@ bool WebViewHost::Impl::handle_web_resource(ICoreWebView2WebResourceRequestedEve
 }
 
 void WebViewHost::Impl::close() {
+  // Event registrations keep their callback objects (and therefore the raw
+  // `this` captured below) alive. Detach them before releasing the COM objects
+  // so a late event can never call into a destroyed Impl.
+  if (webview_ != nullptr) {
+    webview_->remove_WebMessageReceived(token_message_);
+    webview_->remove_NavigationStarting(token_navigation_starting_);
+    webview_->remove_NavigationCompleted(token_navigation_completed_);
+    webview_->remove_WebResourceRequested(token_web_resource_);
+    webview_->remove_NewWindowRequested(token_new_window_);
+  }
   if (controller_ != nullptr) {
     controller_->Close();
     controller_ = nullptr;
@@ -1070,6 +1101,8 @@ void WebViewHost::Impl::close() {
   webview_ = nullptr;
   environment_ = nullptr;
   ready_ = false;
+  core_ = nullptr;
+  owner_ = nullptr;
 }
 
 // ---- WebViewHost public API ------------------------------------------------

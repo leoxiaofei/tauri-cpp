@@ -349,6 +349,18 @@ void WindowImpl::set_position(int x, int y) {
                   static_cast<int>(y / scale));
 }
 
+PhysicalPosition WindowImpl::inner_position() const {
+  if (!is_valid()) return {};
+  GdkWindow* gdk_window = gtk_widget_get_window(impl_->window);
+  if (gdk_window == nullptr) return {};
+  gint x = 0;
+  gint y = 0;
+  gdk_window_get_origin(gdk_window, &x, &y);
+  const double scale = scale_factor();
+  return PhysicalPosition{static_cast<std::int32_t>(x * scale),
+                          static_cast<std::int32_t>(y * scale)};
+}
+
 PhysicalPosition WindowImpl::outer_position() const {
   if (!is_valid()) return {};
   GdkWindow* gdk_window = gtk_widget_get_window(impl_->window);
@@ -634,6 +646,7 @@ void scheme_request_callback(WebKitURISchemeRequest* request, gpointer user_data
       }
     }
   }
+  body = apply_asset_csp(std::move(body), app->config);
   finish_scheme_request(request, status, mime, body);
 }
 
@@ -642,6 +655,9 @@ void on_script_message(WebKitUserContentManager* manager, WebKitJavascriptResult
   (void)manager;
   auto* core = static_cast<WebviewCore*>(user_data);
   if (core == nullptr || core->app == nullptr) return;
+  // WebKitGTK does not expose the frame origin in this signal. Navigation is
+  // already restricted by WebviewCore::handle_navigation, and core.js rejects
+  // messages from non-top frames, so accept messages from the current page.
   JSCValue* value = webkit_javascript_result_get_js_value(result);
   if (value == nullptr || !jsc_value_is_string(value)) return;
   char* text = jsc_value_to_string(value);

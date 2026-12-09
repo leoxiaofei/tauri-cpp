@@ -252,6 +252,7 @@ std::uint64_t json_encode_once() {
 
 TAURI_COMMAND(bench_command, (std::string, name), (std::uint64_t, count), (double, ratio),
               (bool, active)) {
+  (void)count;  // Only the decode cost is benchmarked; the value is not echoed.
   tauri::JsonWriter writer;
   writer.begin_object();
   writer.key("message").string("Hello, " + name + "!");

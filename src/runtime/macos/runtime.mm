@@ -144,7 +144,14 @@ const char* default_asset_origin() { return "tauri://localhost/"; }
 - (void)userContentController:(WKUserContentController*)controller
       didReceiveScriptMessage:(WKScriptMessage*)message {
   (void)controller;
-  if (self.core == nullptr) return;
+  if (self.core == nullptr || self.core->app == nullptr) return;
+  NSString* page_url = message.webView.URL.absoluteString;
+  const std::string origin = tauri::detail::from_nsstring(page_url);
+  if (!tauri::detail::is_same_origin(origin, self.core->current_url) &&
+      !tauri::detail::is_trusted_ipc_origin(origin, self.core->app->config,
+                                            self.core->app->uri_scheme_protocols)) {
+    return;
+  }
   if (![message.body isKindOfClass:[NSString class]]) return;
   auto* body = (NSString*)message.body;
   const std::string text = tauri::detail::from_nsstring(body);
@@ -244,6 +251,9 @@ const char* default_asset_origin() { return "tauri://localhost/"; }
     }
   }
 
+  if (core != nullptr && core->app != nullptr) {
+    body = tauri::detail::apply_asset_csp(std::move(body), core->app->config);
+  }
   NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
   NSMutableDictionary* headers = [NSMutableDictionary dictionary];
   headers[@"Content-Type"] = tauri::detail::to_nsstring(mime);
@@ -528,6 +538,18 @@ void WindowImpl::set_position(int x, int y) {
     const CGFloat logical_y = static_cast<CGFloat>(y) / scale;
     const CGFloat origin_y = screen_height() - logical_y - frame.size.height;
     [impl_->window setFrameOrigin:NSMakePoint(logical_x, origin_y)];
+  }
+}
+
+PhysicalPosition WindowImpl::inner_position() const {
+  if (!impl_ || impl_->window == nil) return {};
+  @autoreleasepool {
+    const CGFloat scale = scale_factor();
+    const NSRect frame = impl_->window.frame;
+    const NSRect content = [impl_->window contentRectForFrameRect:frame];
+    const CGFloat top = screen_height() - (content.origin.y + content.size.height);
+    return PhysicalPosition{static_cast<std::int32_t>(content.origin.x * scale),
+                            static_cast<std::int32_t>(top * scale)};
   }
 }
 

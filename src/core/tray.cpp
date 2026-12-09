@@ -21,18 +21,22 @@ namespace {
 
 void run_on_main(std::function<void()> task) { async_runtime::run_on_main_thread(std::move(task)); }
 
+void log_ui_result(const char* action, const Result<void>& result) {
+  if (!result) logger()->warn("failed to {}: {}", action, result.error().message());
+}
+
 }  // namespace
 
 void TrayIcon::show() const {
   if (!core_ || id_.empty()) return;
   auto id = id_;
-  run_on_main([id]() { detail::set_tray_visible(id, true); });
+  run_on_main([id]() { log_ui_result("show the tray icon", detail::set_tray_visible(id, true)); });
 }
 
 void TrayIcon::hide() const {
   if (!core_ || id_.empty()) return;
   auto id = id_;
-  run_on_main([id]() { detail::set_tray_visible(id, false); });
+  run_on_main([id]() { log_ui_result("hide the tray icon", detail::set_tray_visible(id, false)); });
 }
 
 bool TrayIcon::is_visible() const {
@@ -44,7 +48,9 @@ void TrayIcon::set_tooltip(std::string_view tooltip) const {
   if (!core_ || id_.empty()) return;
   auto id = id_;
   auto text = std::string(tooltip);
-  run_on_main([id, text = std::move(text)]() { detail::set_tray_tooltip(id, text); });
+  run_on_main([id, text = std::move(text)]() {
+    log_ui_result("set the tray tooltip", detail::set_tray_tooltip(id, text));
+  });
 }
 
 void TrayIcon::set_menu(Menu menu) const {
@@ -72,7 +78,9 @@ void TrayIcon::set_icon(std::string_view icon) const {
   if (!core_ || id_.empty()) return;
   auto id = id_;
   auto path = std::string(icon);
-  run_on_main([id, path = std::move(path)]() { detail::set_tray_icon(id, path); });
+  run_on_main([id, path = std::move(path)]() {
+    log_ui_result("set the tray icon", detail::set_tray_icon(id, path));
+  });
 }
 
 }  // namespace tauri

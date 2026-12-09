@@ -50,9 +50,10 @@ void Webview::eval(std::string_view js) const {
 }
 
 void Webview::navigate(std::string_view url) const {
-  if (!impl_ || !impl_->webview) return;
-  async_runtime::run_on_main_thread(
-      [impl = impl_, target = std::string(url)] { impl->webview->navigate(target); });
+  if (!impl_) return;
+  async_runtime::run_on_main_thread([impl = impl_, target = std::string(url)] {
+    if (impl->webview) impl->webview->navigate(target);
+  });
 }
 
 void Webview::navigate_app(std::string_view path) const {
@@ -64,9 +65,9 @@ void Webview::navigate_app(std::string_view path) const {
 }
 
 void Webview::navigate_to_string(std::string_view html) const {
-  if (!impl_ || !impl_->webview) return;
+  if (!impl_) return;
   async_runtime::run_on_main_thread([impl = impl_, document = std::string(html)] {
-    impl->webview->navigate_to_string(document);
+    if (impl->webview) impl->webview->navigate_to_string(document);
   });
 }
 
@@ -77,19 +78,25 @@ std::string Webview::url() const {
 }
 
 void Webview::open_devtools() const {
-  if (!impl_ || !impl_->webview) return;
-  async_runtime::run_on_main_thread([impl = impl_] { impl->webview->open_devtools(); });
+  if (!impl_) return;
+  async_runtime::run_on_main_thread([impl = impl_] {
+    if (impl->webview) impl->webview->open_devtools();
+  });
 }
 
 void Webview::close_devtools() const {
-  if (!impl_ || !impl_->webview) return;
-  async_runtime::run_on_main_thread([impl = impl_] { impl->webview->close_devtools(); });
+  if (!impl_) return;
+  async_runtime::run_on_main_thread([impl = impl_] {
+    if (impl->webview) impl->webview->close_devtools();
+  });
 }
 
 void Webview::set_zoom(double scale) const {
   if (!impl_) return;
   impl_->zoom_factor = scale;
-  async_runtime::run_on_main_thread([impl = impl_, scale] { impl->webview->set_zoom(scale); });
+  async_runtime::run_on_main_thread([impl = impl_, scale] {
+    if (impl->webview) impl->webview->set_zoom(scale);
+  });
 }
 
 double Webview::zoom() const {
@@ -98,20 +105,25 @@ double Webview::zoom() const {
 }
 
 void Webview::set_visible(bool visible) const {
-  if (!impl_ || !impl_->webview) return;
+  if (!impl_) return;
   impl_->is_visible = visible;
-  async_runtime::run_on_main_thread(
-      [impl = impl_, visible] { impl->webview->set_visible(visible); });
+  async_runtime::run_on_main_thread([impl = impl_, visible] {
+    if (impl->webview) impl->webview->set_visible(visible);
+  });
 }
 
 void Webview::print() const {
-  if (!impl_ || !impl_->webview) return;
-  async_runtime::run_on_main_thread([impl = impl_] { impl->webview->print(); });
+  if (!impl_) return;
+  async_runtime::run_on_main_thread([impl = impl_] {
+    if (impl->webview) impl->webview->print();
+  });
 }
 
 void Webview::clear_browsing_data() const {
-  if (!impl_ || !impl_->webview) return;
-  async_runtime::run_on_main_thread([impl = impl_] { impl->webview->clear_browsing_data(); });
+  if (!impl_) return;
+  async_runtime::run_on_main_thread([impl = impl_] {
+    if (impl->webview) impl->webview->clear_browsing_data();
+  });
 }
 
 Window Webview::window() const { return Window(impl_); }

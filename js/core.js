@@ -22,6 +22,10 @@
     window.webkit.messageHandlers.tauri
 
   function postRaw(payload) {
+    // IPC belongs to the top-level app document only.
+    if (window.top !== window) {
+      throw new Error('IPC is only available from the top frame')
+    }
     if (webview2 && typeof webview2.postMessage === 'function') {
       webview2.postMessage(payload)
       return
@@ -71,6 +75,7 @@
             cmd: command,
             callbackId,
             errorId,
+            invokeKey: internals.invokeKey || '',
             payload: payload === undefined || payload === null ? {} : payload
           })
         )

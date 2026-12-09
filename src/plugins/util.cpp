@@ -117,6 +117,9 @@ std::filesystem::path resolve_path(const CommandContext& context, std::string_vi
     if (!resolved) throw resolved.error();
     result = *resolved;
   }
+  // Collapse `..` before the capability check; otherwise a path like
+  // `$TEMP/../../secret` would textually match a `$TEMP/**` allow rule.
+  result = result.lexically_normal();
   enforce_path_scope(context, result);
   return result;
 }

@@ -78,6 +78,7 @@ class WindowImpl {
   [[nodiscard]] PhysicalSize inner_size() const;
   [[nodiscard]] PhysicalSize outer_size() const;
   void set_position(int x, int y);
+  [[nodiscard]] PhysicalPosition inner_position() const;
   [[nodiscard]] PhysicalPosition outer_position() const;
   void set_resizable(bool resizable);
   [[nodiscard]] bool is_resizable() const;

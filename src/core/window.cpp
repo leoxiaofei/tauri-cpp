@@ -5,6 +5,9 @@
 
 #include "tauri/window.hpp"
 
+#include <climits>
+#include <cmath>
+#include <functional>
 #include <utility>
 
 #include "core/internal.hpp"
@@ -13,6 +16,31 @@
 #include "tauri/async.hpp"
 
 namespace tauri {
+namespace {
+
+/// Native window operations must run on the UI thread. Queries stay direct,
+/// but every mutating call is marshalled and re-checks the window pointer on
+/// the main thread in case it was destroyed while the task was queued.
+int safe_int(double value) {
+  if (!std::isfinite(value)) return 0;
+  if (value >= static_cast<double>(INT_MAX)) return INT_MAX;
+  if (value <= static_cast<double>(INT_MIN)) return INT_MIN;
+  return static_cast<int>(value);
+}
+
+void schedule_window(const std::shared_ptr<detail::WebviewCore>& impl,
+                     std::function<void(detail::WindowImpl&)> task) {
+  if (!impl || !task) return;
+  if (detail::EventLoop::instance().is_main_thread()) {
+    if (impl->window) task(*impl->window);
+    return;
+  }
+  async_runtime::run_on_main_thread([impl, task = std::move(task)]() {
+    if (impl->window) task(*impl->window);
+  });
+}
+
+}  // namespace
 
 bool Window::is_valid() const noexcept {
   return impl_ && impl_->window && impl_->window->is_valid();
@@ -25,21 +53,22 @@ AppHandle Window::app_handle() const {
 }
 
 void Window::set_title(std::string_view title) const {
-  if (is_valid()) impl_->window->set_title(std::string(title));
+  const std::string value(title);
+  schedule_window(impl_, [value](detail::WindowImpl& window) { window.set_title(value); });
 }
 
 std::string Window::title() const { return is_valid() ? impl_->window->title() : std::string(); }
 
 void Window::set_size(Size size) const {
-  if (!is_valid()) return;
-  if (size.kind == Size::Kind::Physical) {
-    impl_->window->set_size(static_cast<int>(size.physical.width),
-                            static_cast<int>(size.physical.height));
-  } else {
-    const double scale = impl_->window->scale_factor();
-    impl_->window->set_size(static_cast<int>(size.logical.width * scale),
-                            static_cast<int>(size.logical.height * scale));
-  }
+  schedule_window(impl_, [size](detail::WindowImpl& window) {
+    if (size.kind == Size::Kind::Physical) {
+      window.set_size(safe_int(size.physical.width), safe_int(size.physical.height));
+    } else {
+      const double scale = window.scale_factor();
+      window.set_size(safe_int(size.logical.width * scale),
+                      safe_int(size.logical.height * scale));
+    }
+  });
 }
 
 PhysicalSize Window::inner_size() const {
@@ -51,19 +80,19 @@ PhysicalSize Window::outer_size() const {
 }
 
 void Window::set_position(Position position) const {
-  if (!is_valid()) return;
-  if (position.kind == Position::Kind::Physical) {
-    impl_->window->set_position(position.physical.x, position.physical.y);
-  } else {
-    const double scale = impl_->window->scale_factor();
-    impl_->window->set_position(static_cast<int>(position.logical.x * scale),
-                                static_cast<int>(position.logical.y * scale));
-  }
+  schedule_window(impl_, [position](detail::WindowImpl& window) {
+    if (position.kind == Position::Kind::Physical) {
+      window.set_position(position.physical.x, position.physical.y);
+    } else {
+      const double scale = window.scale_factor();
+      window.set_position(safe_int(position.logical.x * scale),
+                          safe_int(position.logical.y * scale));
+    }
+  });
 }
 
 PhysicalPosition Window::inner_position() const {
-  if (!is_valid()) return {};
-  return impl_->window->outer_position();
+  return is_valid() ? impl_->window->inner_position() : PhysicalPosition{};
 }
 
 PhysicalPosition Window::outer_position() const {
@@ -71,72 +100,76 @@ PhysicalPosition Window::outer_position() const {
 }
 
 void Window::set_resizable(bool resizable) const {
-  if (is_valid()) impl_->window->set_resizable(resizable);
+  schedule_window(impl_, [resizable](detail::WindowImpl& window) { window.set_resizable(resizable); });
 }
 bool Window::is_resizable() const { return is_valid() && impl_->window->is_resizable(); }
 
 void Window::set_decorations(bool decorations) const {
-  if (is_valid()) impl_->window->set_decorations(decorations);
+  schedule_window(impl_,
+                  [decorations](detail::WindowImpl& window) { window.set_decorations(decorations); });
 }
 bool Window::is_decorated() const { return is_valid() && impl_->window->is_decorated(); }
 
 void Window::set_always_on_top(bool always_on_top) const {
-  if (is_valid()) impl_->window->set_always_on_top(always_on_top);
+  schedule_window(impl_, [always_on_top](detail::WindowImpl& window) {
+    window.set_always_on_top(always_on_top);
+  });
 }
 bool Window::is_always_on_top() const { return is_valid() && impl_->window->is_always_on_top(); }
 
 void Window::set_fullscreen(bool fullscreen) const {
-  if (is_valid()) impl_->window->set_fullscreen(fullscreen);
+  schedule_window(impl_,
+                  [fullscreen](detail::WindowImpl& window) { window.set_fullscreen(fullscreen); });
 }
 bool Window::is_fullscreen() const { return is_valid() && impl_->window->is_fullscreen(); }
 
 void Window::set_maximized(bool maximized) const {
-  if (is_valid()) impl_->window->set_maximized(maximized);
+  schedule_window(impl_, [maximized](detail::WindowImpl& window) { window.set_maximized(maximized); });
 }
 bool Window::is_maximized() const { return is_valid() && impl_->window->is_maximized(); }
 
 void Window::set_minimized(bool minimized) const {
-  if (is_valid()) impl_->window->set_minimized(minimized);
+  schedule_window(impl_, [minimized](detail::WindowImpl& window) { window.set_minimized(minimized); });
 }
 bool Window::is_minimized() const { return is_valid() && impl_->window->is_minimized(); }
 
 void Window::set_visible(bool visible) const {
-  if (is_valid()) impl_->window->set_visible(visible);
+  schedule_window(impl_, [visible](detail::WindowImpl& window) { window.set_visible(visible); });
 }
 void Window::show() const { set_visible(true); }
 void Window::hide() const { set_visible(false); }
 bool Window::is_visible() const { return is_valid() && impl_->window->is_visible(); }
 
 void Window::set_focus() const {
-  if (is_valid()) impl_->window->set_focus();
+  schedule_window(impl_, [](detail::WindowImpl& window) { window.set_focus(); });
 }
 
 void Window::set_skip_taskbar(bool skip) const {
-  if (is_valid()) impl_->window->set_skip_taskbar(skip);
+  schedule_window(impl_, [skip](detail::WindowImpl& window) { window.set_skip_taskbar(skip); });
 }
 
 void Window::set_theme(Theme theme) const {
-  if (is_valid()) impl_->window->set_theme(theme);
+  schedule_window(impl_, [theme](detail::WindowImpl& window) { window.set_theme(theme); });
 }
 
 Theme Window::theme() const { return is_valid() ? impl_->window->theme() : Theme::Auto; }
 
 void Window::center() const {
-  if (is_valid()) impl_->window->center();
+  schedule_window(impl_, [](detail::WindowImpl& window) { window.center(); });
 }
 
 void Window::start_dragging() const {
-  if (is_valid()) impl_->window->start_dragging();
+  schedule_window(impl_, [](detail::WindowImpl& window) { window.start_dragging(); });
 }
 
 double Window::scale_factor() const { return is_valid() ? impl_->window->scale_factor() : 1.0; }
 
 void Window::close() const {
-  if (is_valid()) impl_->window->request_close();
+  schedule_window(impl_, [](detail::WindowImpl& window) { window.request_close(); });
 }
 
 void Window::destroy() const {
-  if (is_valid()) impl_->window->force_destroy();
+  schedule_window(impl_, [](detail::WindowImpl& window) { window.force_destroy(); });
 }
 
 EventId Window::on_window_event(WindowEventHandler handler) const {

@@ -7,6 +7,8 @@
 
 #include <spdlog/spdlog.h>
 
+#include <climits>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <utility>
@@ -18,17 +20,25 @@
 namespace tauri {
 namespace {
 
+int safe_int(double value) {
+  if (!std::isfinite(value)) return 0;
+  if (value >= static_cast<double>(INT_MAX)) return INT_MAX;
+  if (value <= static_cast<double>(INT_MIN)) return INT_MIN;
+  return static_cast<int>(value);
+}
+
 std::string metadata_script(const std::string& label) {
+  const auto quote = [](const std::string& value) {
+    JsonWriter writer;
+    writer.string(value);
+    return writer.dump();
+  };
   std::string script =
       "(function(){var i=window.__TAURI_INTERNALS__;if(!i||!i.metadata)return;"
       "i.metadata.currentWindow.label=";
-  script += '"';
-  script += label;
-  script += '"';
+  script += quote(label);
   script += ";i.metadata.currentWebview.label=";
-  script += '"';
-  script += label;
-  script += '"';
+  script += quote(label);
   script += ";})();";
   return script;
 }
@@ -205,20 +215,35 @@ Result<WebviewWindow> WebviewWindowBuilder::build() {
   webview_core->label = label_;
   webview_core->devtools_enabled = devtools_;
   webview_core->page_load_handler = page_load_handler_;
-  webview_core->navigation_handler = navigation_handler_;
+  const bool use_https = core_->assets.base_url().rfind("https://", 0) == 0;
+  const std::string initial_url = url_.to_string(core_->assets.base_url(), use_https);
+  if (navigation_handler_) {
+    webview_core->navigation_handler = navigation_handler_;
+  } else {
+    // Default to same policy as IPC: app assets, configured window URLs, dev
+    // URL and registered custom schemes. Applications can still override this
+    // with WebviewWindowBuilder::on_navigation.
+    std::weak_ptr<detail::AppCore> weak_core = core_;
+    webview_core->navigation_handler = [weak_core, initial_url](const std::string& url) {
+      auto core = weak_core.lock();
+      if (core == nullptr) return false;
+      if (detail::is_same_origin(url, initial_url)) return true;
+      return detail::is_trusted_ipc_origin(url, core->config, core->uri_scheme_protocols);
+    };
+  }
   webview_core->window_event_handler = window_event_handler_;
   webview_core->is_visible = visible_;
 
   detail::WindowOptions window_options;
   window_options.title = title_.empty() ? core_->config.product_name : title_;
-  window_options.width = static_cast<int>(width_);
-  window_options.height = static_cast<int>(height_);
-  window_options.min_width = static_cast<int>(min_width_.value_or(0));
-  window_options.min_height = static_cast<int>(min_height_.value_or(0));
-  window_options.max_width = static_cast<int>(max_width_.value_or(0));
-  window_options.max_height = static_cast<int>(max_height_.value_or(0));
-  if (x_) window_options.x = static_cast<int>(*x_);
-  if (y_) window_options.y = static_cast<int>(*y_);
+  window_options.width = safe_int(width_);
+  window_options.height = safe_int(height_);
+  window_options.min_width = safe_int(min_width_.value_or(0));
+  window_options.min_height = safe_int(min_height_.value_or(0));
+  window_options.max_width = safe_int(max_width_.value_or(0));
+  window_options.max_height = safe_int(max_height_.value_or(0));
+  if (x_) window_options.x = safe_int(*x_);
+  if (y_) window_options.y = safe_int(*y_);
   window_options.resizable = resizable_;
   window_options.decorations = decorations_;
   window_options.transparent = transparent_;
@@ -270,11 +295,9 @@ Result<WebviewWindow> WebviewWindowBuilder::build() {
   webview_core->webview->flush_pending_scripts();
 
   if (webview_core->webview->is_ready()) {
-    const bool use_https = core_->assets.base_url().rfind("https://", 0) == 0;
-    const std::string url = url_.to_string(core_->assets.base_url(), use_https);
-    webview_core->current_url = url;
-    spdlog::debug("navigating [{}] to {}", label_, url);
-    webview_core->webview->navigate(url);
+    webview_core->current_url = initial_url;
+    spdlog::debug("navigating [{}] to {}", label_, initial_url);
+    webview_core->webview->navigate(initial_url);
   }
 
   return WebviewWindow(std::move(webview_core));

@@ -8,6 +8,9 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cctype>
+#include <climits>
+#include <cmath>
 #include <utility>
 
 #include "runtime.hpp"
@@ -59,6 +62,52 @@ Theme parse_theme(const JsonRef& value) {
   return Theme::Auto;
 }
 
+bool same_origin(std::string_view url, std::string_view origin) {
+  if (url.empty() || origin.empty()) return false;
+  const std::size_t scheme_end = origin.find("://");
+  if (scheme_end == std::string_view::npos) return false;
+  const std::size_t origin_end = origin.find('/', scheme_end + 3);
+  const std::string_view prefix =
+      origin_end == std::string_view::npos ? origin : origin.substr(0, origin_end);
+  if (url.size() < prefix.size() || url.compare(0, prefix.size(), prefix) != 0) return false;
+  if (url.size() == prefix.size()) return true;
+  const char next = url[prefix.size()];
+  return next == '/' || next == '?' || next == '#';
+}
+
+bool constant_time_equals(std::string_view left, std::string_view right) {
+  if (left.size() != right.size()) return false;
+  unsigned char difference = 0;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    difference |= static_cast<unsigned char>(left[index]) ^ static_cast<unsigned char>(right[index]);
+  }
+  return difference == 0;
+}
+
+int safe_int(double value) {
+  if (!std::isfinite(value)) return 0;
+  if (value >= static_cast<double>(INT_MAX)) return INT_MAX;
+  if (value <= static_cast<double>(INT_MIN)) return INT_MIN;
+  return static_cast<int>(value);
+}
+
+std::string base64_encode(std::string_view bytes) {
+  static constexpr char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((bytes.size() + 2) / 3) * 4);
+  for (std::size_t index = 0; index < bytes.size(); index += 3) {
+    const unsigned char a = static_cast<unsigned char>(bytes[index]);
+    const unsigned char b = index + 1 < bytes.size() ? static_cast<unsigned char>(bytes[index + 1]) : 0;
+    const unsigned char c = index + 2 < bytes.size() ? static_cast<unsigned char>(bytes[index + 2]) : 0;
+    out.push_back(kAlphabet[a >> 2]);
+    out.push_back(kAlphabet[((a & 0x03) << 4) | (b >> 4)]);
+    out.push_back(index + 1 < bytes.size() ? kAlphabet[((b & 0x0F) << 2) | (c >> 6)] : '=');
+    out.push_back(index + 2 < bytes.size() ? kAlphabet[c & 0x3F] : '=');
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Window commands
 // ---------------------------------------------------------------------------
@@ -81,7 +130,7 @@ void window_set_size(CommandContext& ctx, const JsonRef& args) {
     width *= scale;
     height *= scale;
   }
-  window->window->set_size(static_cast<int>(width), static_cast<int>(height));
+  window->window->set_size(safe_int(width), safe_int(height));
 }
 
 Json window_size_json(const PhysicalSize& size) {
@@ -115,7 +164,7 @@ void window_set_position(CommandContext& ctx, const JsonRef& args) {
     x *= scale;
     y *= scale;
   }
-  window->window->set_position(static_cast<int>(x), static_cast<int>(y));
+  window->window->set_position(safe_int(x), safe_int(y));
 }
 
 void window_close(CommandContext& ctx, const JsonRef& args) {
@@ -395,6 +444,7 @@ std::string path_resolve(CommandContext& ctx, const JsonRef& args) {
 
 void event_listen(CommandContext& ctx, const JsonRef& args) {
   const std::string event(args.require("event").str());
+  if (auto valid = Listeners::validate_event_name(event); !valid) throw valid.error();
   const auto handler = static_cast<std::uint32_t>(args.require("handler").as_u64());
   const EventTarget target = parse_target(args.get("target"));
   auto window = resolve_target(ctx, args);
@@ -405,6 +455,7 @@ void event_listen(CommandContext& ctx, const JsonRef& args) {
 
 void event_unlisten(CommandContext& ctx, const JsonRef& args) {
   const std::string event(args.require("event").str());
+  if (auto valid = Listeners::validate_event_name(event); !valid) throw valid.error();
   const auto handler = static_cast<std::uint32_t>(args.require("eventId").as_u64());
   auto window = resolve_target(ctx, args);
   auto core = ctx.app->core();
@@ -420,6 +471,7 @@ void event_unlisten(CommandContext& ctx, const JsonRef& args) {
 
 void event_emit(CommandContext& ctx, const JsonRef& args) {
   const std::string event(args.require("event").str());
+  if (auto valid = Listeners::validate_event_name(event); !valid) throw valid.error();
   auto payload = args.get("payload");
   const std::string payload_json = payload.valid() ? to_json_string(payload) : "null";
   ctx.app->core()->emit_event(EmitArgs(event, payload_json), EventTarget::any());
@@ -427,6 +479,7 @@ void event_emit(CommandContext& ctx, const JsonRef& args) {
 
 void event_emit_to(CommandContext& ctx, const JsonRef& args) {
   const std::string event(args.require("event").str());
+  if (auto valid = Listeners::validate_event_name(event); !valid) throw valid.error();
   auto payload = args.get("payload");
   const std::string payload_json = payload.valid() ? to_json_string(payload) : "null";
   ctx.app->core()->emit_event(EmitArgs(event, payload_json), parse_target(args.get("target")));
@@ -447,6 +500,57 @@ void add_command(CommandRegistry& registry, std::string_view name) {
 }
 
 }  // namespace
+
+bool is_same_origin(std::string_view url, std::string_view origin) {
+  return same_origin(url, origin);
+}
+
+bool is_trusted_ipc_origin(std::string_view url, const Config& config,
+                           const std::unordered_map<std::string, UriSchemeHandler>& schemes) {
+  if (url == "about:blank") return true;
+  static constexpr std::string_view kLocalOrigins[] = {
+      "https://tauri.localhost/", "http://tauri.localhost/", "tauri://localhost/"};
+  for (const auto origin : kLocalOrigins) {
+    if (same_origin(url, origin)) return true;
+  }
+  if (same_origin(url, config.build.dev_url)) return true;
+  for (const auto& window : config.app.windows) {
+    if (same_origin(url, window.url)) return true;
+  }
+  for (const auto& [scheme, handler] : schemes) {
+    (void)handler;
+    if (same_origin(url, "https://" + scheme + ".localhost/")) return true;
+  }
+  return false;
+}
+
+std::string apply_asset_csp(std::string body, const Config& config) {
+  const auto& security = config.app.security;
+  if (security.csp.empty() || security.dangerous_disable_asset_csp_modification) return body;
+
+  std::string lowered = body.substr(0, std::min<std::size_t>(body.size(), 8192));
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char character) {
+    return static_cast<char>(std::tolower(character));
+  });
+  std::size_t position = lowered.find("<head");
+  const bool has_head = position != std::string::npos;
+  if (!has_head) position = lowered.find("<html");
+  if (position == std::string::npos) return body;
+
+  JsonWriter writer;
+  writer.string(security.csp);
+  const std::string meta =
+      "<meta http-equiv=\"Content-Security-Policy\" content=" + writer.dump() + ">";
+  if (has_head) {
+    const std::size_t end = body.find('>', position);
+    if (end != std::string::npos) {
+      body.insert(end + 1, meta);
+      return body;
+    }
+  }
+  body.insert(position, meta);
+  return body;
+}
 
 // ---------------------------------------------------------------------------
 // AppCore
@@ -475,7 +579,14 @@ void AppCore::register_webview(std::shared_ptr<WebviewCore> webview) {
 
 void AppCore::unregister_webview(std::string_view label) {
   std::lock_guard<std::mutex> lock(mutex);
-  webviews.erase(std::string(label));
+  // Keep the webview alive until after this function returns: the caller is
+  // usually a platform callback holding only a raw WebviewCore*.
+  std::shared_ptr<WebviewCore> keep_alive;
+  auto it = webviews.find(std::string(label));
+  if (it != webviews.end()) {
+    keep_alive = it->second;
+    webviews.erase(it);
+  }
   js_listeners.erase(
       std::remove_if(js_listeners.begin(), js_listeners.end(),
                      [&](const JsListenerEntry& entry) { return entry.label == label; }),
@@ -541,6 +652,11 @@ void AppCore::register_builtin_commands() {
 void AppCore::install_default_scripts() {
   initialization_scripts.insert(initialization_scripts.begin(),
                                 default_initialization_script(invoke_key));
+  if (config.app.security.freeze_prototype) {
+    initialization_scripts.push_back(
+        "(function(){try{Object.freeze(Object.prototype);Object.freeze(Function.prototype);}"
+        "catch(e){}})();");
+  }
 }
 
 void AppCore::emit_event(const EmitArgs& args, const EventTarget& target) {
@@ -606,9 +722,17 @@ void AppCore::handle_ipc_message(const std::shared_ptr<WebviewCore>& webview,
     });
   });
 
+  const JsonRef provided_key = root.get("invokeKey");
+  if (!provided_key.is_string() || !constant_time_equals(provided_key.str(), invoke_key)) {
+    logger()->warn("rejected IPC message with an invalid invoke key from window `{}`",
+                   webview->label);
+    sender.send(Response::err("invalid invoke key"));
+    return;
+  }
+
   AppHandle app_handle = handle();
   WebviewWindow window(webview);
-  Request request(payload, nullptr);
+  Request request(*document, payload, nullptr);
   const std::string command_name(command.str());
   if (!capabilities.allows(command_name, webview->label)) {
     logger()->warn("capability denied `{}` for window `{}`", command_name, webview->label);
@@ -669,7 +793,11 @@ void AppCore::run_setup() {
     }
   }
   if (setup_hook) {
-    setup_hook(app_handle);
+    try {
+      setup_hook(app_handle);
+    } catch (const std::exception& error) {
+      logger()->error("setup hook failed: {}", error.what());
+    }
   }
   ready = true;
 }
@@ -704,6 +832,10 @@ void WebviewCore::post_json(const std::string& json) {
 }
 
 void WebviewCore::handle_window_event(const WindowEvent& event) {
+  // Platform backends call this through a raw owner pointer. Self-retain for
+  // the duration of the call because unregister_webview() may drop the last
+  // shared_ptr we own.
+  auto keep_alive = shared_from_this();
   if (event.kind == WindowEventKind::Destroyed) {
     alive = false;
     if (webview) webview->destroy();
@@ -720,7 +852,13 @@ void WebviewCore::handle_window_event(const WindowEvent& event) {
     }
   }
 
-  if (window_event_handler) window_event_handler(event);
+  if (window_event_handler) {
+    try {
+      window_event_handler(event);
+    } catch (const std::exception& error) {
+      logger()->error("window event handler failed: {}", error.what());
+    }
+  }
   {
     std::vector<WindowEventHandler> handlers;
     {
@@ -790,7 +928,14 @@ std::string make_response_message(std::uint32_t callback_id, const Response& res
   message += "{\"type\":\"response\",\"id\":";
   message += std::to_string(callback_id);
   message += response.ok ? ",\"ok\":true,\"data\":" : ",\"ok\":false,\"data\":";
-  message += response.body;
+  if (response.mime == "application/json") {
+    message += response.body;
+  } else {
+    // Binary responses are base64 encoded so `data` is always valid JSON.
+    JsonWriter writer;
+    writer.string(base64_encode(response.body));
+    message += writer.dump();
+  }
   message += '}';
   return message;
 }
@@ -835,7 +980,10 @@ void AppCore::install_app_ui() {
     if (!result) {
       logger()->warn("failed to install the application menu: {}", result.error().message());
     } else if (!menu_visible) {
-      set_app_menu_visible(false);
+      auto visibility = set_app_menu_visible(false);
+      if (!visibility) {
+        logger()->warn("failed to hide the application menu: {}", visibility.error().message());
+      }
     }
   }
 
@@ -901,7 +1049,11 @@ void AppCore::handle_menu_click(const std::string& id, const std::string& window
   writer.key("source").string("menu");
   if (!window_label.empty()) writer.key("window").string(window_label);
   writer.end_object();
-  emit_event(EmitArgs("menu", writer.dump()), EventTarget::any());
+  try {
+    emit_event(EmitArgs("menu", writer.dump()), EventTarget::any());
+  } catch (const std::exception& error) {
+    logger()->error("menu event listener failed: {}", error.what());
+  }
 }
 
 void AppCore::handle_tray_click(int kind, double x, double y) {
@@ -941,6 +1093,10 @@ void AppCore::handle_tray_click(int kind, double x, double y) {
   writer.key("x").real(x);
   writer.key("y").real(y);
   writer.end_object();
-  emit_event(EmitArgs("tray", writer.dump()), EventTarget::any());
+  try {
+    emit_event(EmitArgs("tray", writer.dump()), EventTarget::any());
+  } catch (const std::exception& error) {
+    logger()->error("tray event listener failed: {}", error.what());
+  }
 }
 }  // namespace tauri::detail

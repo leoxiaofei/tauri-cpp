@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <utility>
 
+#include <spdlog/spdlog.h>
+
+#include "tauri/log.hpp"
+
 namespace tauri {
 namespace {
 
@@ -116,7 +120,13 @@ void Listeners::emit(const EmitArgs& args, const EventTarget& target) {
   // Fire outside the lock; handlers may register or remove listeners.
   for (auto& [id, handler] : matched) {
     Event event(id, args.event(), args.payload());
-    handler(event);
+    try {
+      handler(event);
+    } catch (const std::exception& error) {
+      tauri::logger()->error("event listener failed: {}", error.what());
+    } catch (...) {
+      tauri::logger()->error("event listener failed with an unknown exception");
+    }
   }
 
   // Collect one-shot listeners and remove them.

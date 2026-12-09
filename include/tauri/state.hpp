@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <typeindex>
@@ -63,7 +64,7 @@ class StateManager {
       throw Error::generic(std::string("state not managed for type `") + typeid(T).name() +
                            "`; call `Builder::manage` first");
     }
-    return State<T>(static_cast<T*>(it->second.get()));
+    return State<T>(std::static_pointer_cast<T>(it->second));
   }
 
   template <typename T>
@@ -79,7 +80,7 @@ class StateManager {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     auto it = states_.find(std::type_index(typeid(T)));
     if (it == states_.end()) return std::nullopt;
-    return State<T>(static_cast<T*>(it->second.get()));
+    return State<T>(std::static_pointer_cast<T>(it->second));
   }
 
   template <typename T>
@@ -108,14 +109,22 @@ class StateManager {
 template <typename T>
 class State {
  public:
+  /// Preferred constructor: keeps the managed object alive even if the state
+  /// is removed while an async command is still running.
+  explicit State(std::shared_ptr<T> value) noexcept
+      : owner_(std::move(value)), value_(owner_.get()) {}
+
+  /// Compatibility constructor for externally owned objects.
   explicit State(T* value) noexcept : value_(value) {}
 
   [[nodiscard]] T* inner() const noexcept { return value_; }
   [[nodiscard]] T* operator->() const noexcept { return value_; }
   [[nodiscard]] T& operator*() const noexcept { return *value_; }
+  [[nodiscard]] explicit operator bool() const noexcept { return value_ != nullptr; }
 
  private:
-  T* value_;
+  std::shared_ptr<T> owner_;
+  T* value_ = nullptr;
 };
 
 }  // namespace tauri
