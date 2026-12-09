@@ -79,7 +79,8 @@ bool constant_time_equals(std::string_view left, std::string_view right) {
   if (left.size() != right.size()) return false;
   unsigned char difference = 0;
   for (std::size_t index = 0; index < left.size(); ++index) {
-    difference |= static_cast<unsigned char>(left[index]) ^ static_cast<unsigned char>(right[index]);
+    difference |=
+        static_cast<unsigned char>(left[index]) ^ static_cast<unsigned char>(right[index]);
   }
   return difference == 0;
 }
@@ -98,8 +99,10 @@ std::string base64_encode(std::string_view bytes) {
   out.reserve(((bytes.size() + 2) / 3) * 4);
   for (std::size_t index = 0; index < bytes.size(); index += 3) {
     const unsigned char a = static_cast<unsigned char>(bytes[index]);
-    const unsigned char b = index + 1 < bytes.size() ? static_cast<unsigned char>(bytes[index + 1]) : 0;
-    const unsigned char c = index + 2 < bytes.size() ? static_cast<unsigned char>(bytes[index + 2]) : 0;
+    const unsigned char b =
+        index + 1 < bytes.size() ? static_cast<unsigned char>(bytes[index + 1]) : 0;
+    const unsigned char c =
+        index + 2 < bytes.size() ? static_cast<unsigned char>(bytes[index + 2]) : 0;
     out.push_back(kAlphabet[a >> 2]);
     out.push_back(kAlphabet[((a & 0x03) << 4) | (b >> 4)]);
     out.push_back(index + 1 < bytes.size() ? kAlphabet[((b & 0x0F) << 2) | (c >> 6)] : '=');

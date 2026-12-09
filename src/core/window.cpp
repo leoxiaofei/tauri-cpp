@@ -65,8 +65,7 @@ void Window::set_size(Size size) const {
       window.set_size(safe_int(size.physical.width), safe_int(size.physical.height));
     } else {
       const double scale = window.scale_factor();
-      window.set_size(safe_int(size.logical.width * scale),
-                      safe_int(size.logical.height * scale));
+      window.set_size(safe_int(size.logical.width * scale), safe_int(size.logical.height * scale));
     }
   });
 }
@@ -100,13 +99,14 @@ PhysicalPosition Window::outer_position() const {
 }
 
 void Window::set_resizable(bool resizable) const {
-  schedule_window(impl_, [resizable](detail::WindowImpl& window) { window.set_resizable(resizable); });
+  schedule_window(impl_,
+                  [resizable](detail::WindowImpl& window) { window.set_resizable(resizable); });
 }
 bool Window::is_resizable() const { return is_valid() && impl_->window->is_resizable(); }
 
 void Window::set_decorations(bool decorations) const {
-  schedule_window(impl_,
-                  [decorations](detail::WindowImpl& window) { window.set_decorations(decorations); });
+  schedule_window(
+      impl_, [decorations](detail::WindowImpl& window) { window.set_decorations(decorations); });
 }
 bool Window::is_decorated() const { return is_valid() && impl_->window->is_decorated(); }
 
@@ -124,12 +124,14 @@ void Window::set_fullscreen(bool fullscreen) const {
 bool Window::is_fullscreen() const { return is_valid() && impl_->window->is_fullscreen(); }
 
 void Window::set_maximized(bool maximized) const {
-  schedule_window(impl_, [maximized](detail::WindowImpl& window) { window.set_maximized(maximized); });
+  schedule_window(impl_,
+                  [maximized](detail::WindowImpl& window) { window.set_maximized(maximized); });
 }
 bool Window::is_maximized() const { return is_valid() && impl_->window->is_maximized(); }
 
 void Window::set_minimized(bool minimized) const {
-  schedule_window(impl_, [minimized](detail::WindowImpl& window) { window.set_minimized(minimized); });
+  schedule_window(impl_,
+                  [minimized](detail::WindowImpl& window) { window.set_minimized(minimized); });
 }
 bool Window::is_minimized() const { return is_valid() && impl_->window->is_minimized(); }
 

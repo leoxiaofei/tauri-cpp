@@ -461,8 +461,9 @@ void AppHandle::hide_menu() const {
   if (!core_) return;
   core_->menu_visible = false;
   auto core = core_;
-  async_runtime::run_on_main_thread(
-      [core]() { log_ui_result("hide the application menu", detail::set_app_menu_visible(false)); });
+  async_runtime::run_on_main_thread([core]() {
+    log_ui_result("hide the application menu", detail::set_app_menu_visible(false));
+  });
 }
 
 TrayIcon AppHandle::tray_by_id(std::string_view id) const {

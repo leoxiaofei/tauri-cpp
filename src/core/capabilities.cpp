@@ -123,10 +123,9 @@ bool is_core_default_command(std::string_view module, std::string_view command) 
     return contains({"listen", "unlisten", "emit", "emit_to"}, command);
   }
   if (module == "window") {
-    return contains({"title", "inner_size", "outer_position", "scale_factor", "theme",
-                     "is_visible", "is_resizable", "is_decorated", "is_always_on_top",
-                     "is_fullscreen", "is_maximized", "is_minimized", "has_menu", "all",
-                     "start_dragging"},
+    return contains({"title", "inner_size", "outer_position", "scale_factor", "theme", "is_visible",
+                     "is_resizable", "is_decorated", "is_always_on_top", "is_fullscreen",
+                     "is_maximized", "is_minimized", "has_menu", "all", "start_dragging"},
                     command);
   }
   if (module == "webview") return command == "url";
@@ -137,9 +136,9 @@ bool is_core_default_command(std::string_view module, std::string_view command) 
 /// `fs:default` grants read-only commands, always constrained by the built-in
 /// app-data scope (see allows_path below).
 bool is_fs_default_command(std::string_view command) {
-  return contains({"read_text_file", "read_binary_file", "exists", "metadata", "read_dir",
-                   "canonicalize"},
-                  command);
+  return contains(
+      {"read_text_file", "read_binary_file", "exists", "metadata", "read_dir", "canonicalize"},
+      command);
 }
 
 /// Does `permission` (an identifier) grant command `id`?

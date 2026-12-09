@@ -113,8 +113,7 @@ class JsonRef {
     }
     if (is_real()) {
       const double number = yyjson_get_real(value_);
-      if (!std::isfinite(number) || number < 0.0 ||
-          number > static_cast<double>(UINT64_MAX)) {
+      if (!std::isfinite(number) || number < 0.0 || number > static_cast<double>(UINT64_MAX)) {
         throw Error::invalid_args("unsigned integer value is out of range");
       }
       return static_cast<std::uint64_t>(number);

@@ -143,8 +143,7 @@ TEST_CASE("config rejects invalid documents") {
 namespace {
 
 struct Dispatch {
-  CommandRegistry registry =
-      generate_handler<add_numbers, async_add, greeting, increment, ping>();
+  CommandRegistry registry = generate_handler<add_numbers, async_add, greeting, increment, ping>();
   StateManager state;
   CommandContext context;
   std::vector<Response> responses;
@@ -256,7 +255,8 @@ TEST_CASE("asset CSP is injected into HTML responses") {
   const std::string html = "<html><head><title>x</title></head><body></body></html>";
 
   const auto injected = detail::apply_asset_csp(html, config);
-  CHECK(injected.find("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\">") !=
+  CHECK(injected.find(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\">") !=
         std::string::npos);
   CHECK(injected.find("<head>") != std::string::npos);
 
