@@ -320,6 +320,9 @@ target_link_libraries(my_app PRIVATE tauri)
 - **共用的依赖直接复用**：宿主工程里已经有 `spdlog::spdlog`、`asio::asio`（或 `asio`）、`doctest::doctest`
   目标时，tauri-cpp 直接链接它们，不再自己编一份，对应的 `tauri-cpp/third_party/` 子模块也就不需要初始化。
   头文件路径和编译定义由宿主决定，整个程序只有一份头文件。
+- **没有配置窗口时不再自动建 `main` 窗口**（前提是也没有前端资源）：`app.windows` 为空且既没有内嵌资源、
+  也没有 `frontendDist` / `devUrl` 时，应用启动时没有任何窗口，可以在 `setup` 里用 `WebviewWindowBuilder`
+  按自己的需要建窗口（比如包着一个本机 HTTP 服务）。有前端资源时仍会自动建一个 `main` 窗口。
 - **不覆盖宿主的 logger**：应用在构建 App 之前装好了自己的 spdlog 默认 logger 时，`tauri::init_logger()`
   不再把它换成只写控制台的 `tauri` logger，而是沿用宿主的，日志级别也不动；没有宿主 logger 时行为同前。
 - **给 C++ 代码用的平台服务**在 `<tauri/system.hpp>`：`tauri::system::open()`（系统浏览器）、

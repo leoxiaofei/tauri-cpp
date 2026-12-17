@@ -774,6 +774,13 @@ bool AppCore::check_fs_path(const std::string& window_label, const std::string& 
 
 Result<void> AppCore::create_configured_windows() {
   if (config.app.windows.empty()) {
+    // The fallback `main` window only makes sense with a frontend to show. An
+    // application that configures neither windows nor assets -- for example one
+    // that starts a local HTTP server and builds its own windows in `setup` --
+    // starts without any window.
+    if (assets.empty() && config.build.frontend_dist.empty() && config.build.dev_url.empty()) {
+      return {};
+    }
     WindowConfig fallback;
     fallback.label = "main";
     fallback.title = config.product_name;

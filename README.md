@@ -324,6 +324,10 @@ target_link_libraries(my_app PRIVATE tauri)
   `doctest::doctest`, tauri-cpp links against them instead of building its own copy, and the matching submodule
   under `tauri-cpp/third_party/` is not required. The host keeps control of the include path and compile
   definitions, so the whole program sees one version of each header.
+- **No automatic `main` window without a frontend.** When `app.windows` is empty and there are neither embedded
+  assets nor a `frontendDist` / `devUrl`, the application starts without any window; build the windows you need in
+  `setup` with `WebviewWindowBuilder` (for example around a local HTTP server). With a frontend, the fallback
+  `main` window is still created.
 - **The host's logger is kept.** When the application installs its own default spdlog logger before building the
   app, `tauri::init_logger()` no longer replaces it: tauri-cpp logs through the host logger and leaves its level
   alone. Without a host logger the `tauri` logger writing to stdout is created as before.
