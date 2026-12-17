@@ -23,7 +23,7 @@
 | Linux (X11/Wayland) | GTK3 `GtkWindow` | WebKitGTK 4.1 | `webkit.messageHandlers.tauri` ↔ `evaluateJavaScript(receiveJson)` |
 
 - **标准**：C++17（macOS 后端为 Objective-C++）
-- **构建**：CMake ≥ 3.20；Windows: MSVC + Ninja；macOS: Xcode CLT + Ninja；Linux: GCC/Clang + GTK3/WebKitGTK
+- **构建**：CMake ≥ 3.21；Windows: MSVC + Ninja；macOS: Xcode CLT + Ninja；Linux: GCC/Clang + GTK3/WebKitGTK
 - **依赖**：6 个 git submodule（yyjson / spdlog / asio / doctest / tl::expected / ed25519）+ 平台 WebView SDK
 - **许可**：MIT OR Apache-2.0
 
@@ -37,6 +37,7 @@
 - [环境要求](#环境要求)
 - [构建](#构建)
 - [快速开始](#快速开始)
+- [在其它工程里使用](#在其它工程里使用)
 - [权限（Capabilities / ACL）](#权限capabilities--acl)
 - [JavaScript API](#javascript-api)
 - [与 Rust Tauri 的 API 对照](#与-rust-tauri-的-api-对照)
@@ -170,7 +171,7 @@ tauri-cpp/
 | **Windows** | 10 1809+ / 11 x64 | MSVC 2022+（v143），WebView2 Runtime（Win11 自带） |
 | **macOS** | 11+ | Xcode Command Line Tools（clang + SDK），WKWebView 系统自带 |
 | **Linux** | 发行版较新即可 | GCC 11+/Clang 14+，`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libcurl4-openssl-dev`、`libx11-dev`、`libayatana-appindicator3-dev`（可选）、`pkg-config`、`dpkg-deb`（打包） |
-| CMake | ≥ 3.20 | |
+| CMake | ≥ 3.21 | |
 | Ninja | ≥ 1.10 | 可选，脚本优先使用；也可用 Make/VS 生成器 |
 | Git | 任意 | 需要初始化 submodule |
 | WebView2 SDK | 1.0.3351.48 | 仅 Windows，CMake 自动从 NuGet 下载，可用 `-DTAURI_WEBVIEW2_SDK_DIR=` 指向离线目录 |
@@ -301,6 +302,46 @@ int main() {
 `Context::from_config_file` 会按 `build.frontendDist`（相对配置文件）加载前端目录；
 也可以用 `Context::from_json(json).set_assets_directory(dir)` 或
 `AssetResolver::from_table(&embedded_assets)` 走内存资源（示例默认内嵌，产物单文件可分发）。
+
+---
+
+## 在其它工程里使用
+
+把仓库加为 git 子模块，用 `add_subdirectory()` 引进来：
+
+```cmake
+set(TAURI_BUILD_TESTS OFF)          # tauri-cpp 不是顶层工程时，示例、测试、打包默认都不构建
+add_subdirectory(third_party/tauri-cpp)
+
+add_executable(my_app src/main.cpp)
+target_link_libraries(my_app PRIVATE tauri)
+```
+
+- **共用的依赖直接复用**：宿主工程里已经有 `spdlog::spdlog`、`asio::asio`（或 `asio`）、`doctest::doctest`
+  目标时，tauri-cpp 直接链接它们，不再自己编一份，对应的 `tauri-cpp/third_party/` 子模块也就不需要初始化。
+  头文件路径和编译定义由宿主决定，整个程序只有一份头文件。
+- **不覆盖宿主的 logger**：应用在构建 App 之前装好了自己的 spdlog 默认 logger 时，`tauri::init_logger()`
+  不再把它换成只写控制台的 `tauri` logger，而是沿用宿主的，日志级别也不动；没有宿主 logger 时行为同前。
+- **给 C++ 代码用的平台服务**在 `<tauri/system.hpp>`：`tauri::system::open()`（系统浏览器）、
+  `tauri::system::save_dialog()`、`tauri::system::message_box()`。它们和 `shell`、`dialog` 插件是同一份实现，
+  给 IPC 之外的代码用，比如 `on_navigation` 的处理函数：
+
+```cpp
+auto window = tauri::WebviewWindowBuilder::create(app.core(), "main", tauri::WebviewUrl::external(url))
+    .on_navigation([](const std::string& target) {
+      if (target.rfind("https://", 0) == 0 && !is_mine(target)) {
+        tauri::system::open(target);   // 站外链接交给系统浏览器
+        return false;
+      }
+      return true;
+    })
+    .build();
+```
+
+- **内嵌前端目录**：`include(EmbedAssets)` 后调用
+  `tauri_embed_assets(<target> INPUT <dir> OUTPUT <file.cpp>)`。工具就在这个 CMake 模块旁边找，`INPUT`
+  下任意文件变了都会重新生成；字节按 16 进制字符串字面量输出（几 MB 的资源用初始化列表要编几十分钟，
+  字符串字面量只要几秒）。
 
 ---
 
@@ -658,7 +699,7 @@ Linux 包的运行时依赖写在 `CPACK_DEBIAN_PACKAGE_DEPENDS`（GTK3、WebKit
 ## 测试
 
 ```bash
-# 单元测试（53 个用例；Windows 328 条断言，macOS/Linux 329 条）
+# 单元测试（62 个用例；Windows 364 条断言）
 ctest --test-dir build --output-on-failure
 # 或直接运行
 ./build/tests/tauri_tests
@@ -733,6 +774,10 @@ xvfb-run -a ./build/examples/hello/HelloTauri --self-test
   不是逐字照搬 `#[tauri::command]`；返回值类型由 `auto` 推导，不能写 `-> T`。
 - **不兼容官方 `@tauri-apps/api` npm 包**：JS 侧提供的是本项目自带的、接口同名的
   `window.__TAURI__`；线协议见上文，必要时可自行适配。
+- **`window.open()` 和 `target="_blank"` 三个平台行为不一致**：Windows 在当前 WebView 里导航到目标地址
+  （导航处理函数仍然可以拒绝）；macOS、Linux 忽略这类请求。页面发起的下载（`a[download]`、
+  `Content-Disposition: attachment`）也只有 WebView2 会处理。需要新窗口的页面请再建一个 `WebviewWindow`；
+  文件请从 C++ 写出（例如配合 `tauri::system::save_dialog()`）。
 - **菜单/托盘/快捷键的平台差异**：
   - 窗口级菜单：Windows/Linux 支持（`Window::set_menu` / JS `win.setMenu`），macOS
     的菜单天生是应用级的，窗口级 API 返回 `Error::unsupported`。

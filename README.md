@@ -24,7 +24,7 @@ the Rust version of Tauri (`tauri::Builder`, `tauri::AppHandle`, `tauri::Webview
 | Linux (X11/Wayland) | GTK3 `GtkWindow` | WebKitGTK 4.1 | `webkit.messageHandlers.tauri` ↔ `evaluateJavaScript(receiveJson)` |
 
 - **Standard**: C++17 (the macOS backend is Objective-C++)
-- **Build**: CMake ≥ 3.20; Windows: MSVC + Ninja; macOS: Xcode CLT + Ninja; Linux: GCC/Clang + GTK3/WebKitGTK
+- **Build**: CMake ≥ 3.21; Windows: MSVC + Ninja; macOS: Xcode CLT + Ninja; Linux: GCC/Clang + GTK3/WebKitGTK
 - **Dependencies**: 6 git submodules (yyjson / spdlog / asio / doctest / tl::expected / ed25519) + the platform WebView SDK
 - **License**: MIT OR Apache-2.0
 
@@ -38,6 +38,7 @@ the Rust version of Tauri (`tauri::Builder`, `tauri::AppHandle`, `tauri::Webview
 - [Requirements](#requirements)
 - [Build](#build)
 - [Quick Start](#quick-start)
+- [Using tauri-cpp From Another Project](#using-tauri-cpp-from-another-project)
 - [Capabilities / ACL](#capabilities--acl)
 - [JavaScript API](#javascript-api)
 - [API Comparison with Rust Tauri](#api-comparison-with-rust-tauri)
@@ -172,7 +173,7 @@ tauri-cpp/
 | **Windows** | 10 1809+ / 11 x64 | MSVC 2022+ (v143), WebView2 Runtime (bundled with Win11) |
 | **macOS** | 11+ | Xcode Command Line Tools (clang + SDK), WKWebView ships with the system |
 | **Linux** | any reasonably recent distro | GCC 11+/Clang 14+, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libcurl4-openssl-dev`, `libx11-dev`, `libayatana-appindicator3-dev` (optional), `pkg-config`, `dpkg-deb` (packaging) |
-| CMake | ≥ 3.20 | |
+| CMake | ≥ 3.21 | |
 | Ninja | ≥ 1.10 | Optional, preferred by the scripts; Make/VS generators also work |
 | Git | any | Needed to initialize the submodules |
 | WebView2 SDK | 1.0.3351.48 | Windows only, CMake downloads it from NuGet automatically; use `-DTAURI_WEBVIEW2_SDK_DIR=` to point at an offline directory |
@@ -304,6 +305,48 @@ The frontend (any script inside `frontend/index.html`):
 the config file); you can also use `Context::from_json(json).set_assets_directory(dir)` or
 `AssetResolver::from_table(&embedded_assets)` to use in-memory assets (the example embeds them by default,
 so the artifact is a single distributable file).
+
+---
+
+## Using tauri-cpp From Another Project
+
+Add the repository as a git submodule and pull it in with `add_subdirectory()`:
+
+```cmake
+set(TAURI_BUILD_TESTS OFF)          # examples, tests and packaging are off by default when
+add_subdirectory(third_party/tauri-cpp)   # tauri-cpp is not the top-level project
+
+add_executable(my_app src/main.cpp)
+target_link_libraries(my_app PRIVATE tauri)
+```
+
+- **Shared dependencies are reused.** If the host already defines `spdlog::spdlog`, `asio::asio` (or `asio`) or
+  `doctest::doctest`, tauri-cpp links against them instead of building its own copy, and the matching submodule
+  under `tauri-cpp/third_party/` is not required. The host keeps control of the include path and compile
+  definitions, so the whole program sees one version of each header.
+- **The host's logger is kept.** When the application installs its own default spdlog logger before building the
+  app, `tauri::init_logger()` no longer replaces it: tauri-cpp logs through the host logger and leaves its level
+  alone. Without a host logger the `tauri` logger writing to stdout is created as before.
+- **Platform services for C++ code** live in `<tauri/system.hpp>`: `tauri::system::open()` (system browser),
+  `tauri::system::save_dialog()` and `tauri::system::message_box()`. They call the same implementations as the
+  `shell` and `dialog` plugins and are meant for code outside IPC, for example inside an `on_navigation` handler:
+
+```cpp
+auto window = tauri::WebviewWindowBuilder::create(app.core(), "main", tauri::WebviewUrl::external(url))
+    .on_navigation([](const std::string& target) {
+      if (target.rfind("https://", 0) == 0 && !is_mine(target)) {
+        tauri::system::open(target);   // hand external links to the system browser
+        return false;
+      }
+      return true;
+    })
+    .build();
+```
+
+- **Embedding a frontend**: `include(EmbedAssets)` then `tauri_embed_assets(<target> INPUT <dir> OUTPUT <file.cpp>)`.
+  The tool is found next to the CMake module, the generated unit is rebuilt when any file under `INPUT` changes,
+  and the bytes are emitted as hex string literals (an initializer list takes the compiler minutes on a few
+  megabytes; string literals take seconds).
 
 ---
 
@@ -667,7 +710,7 @@ There is currently no code signing/notarization (macOS Gatekeeper and Windows Sm
 ## Testing
 
 ```bash
-# Unit tests (53 test cases; 328 assertions on Windows, 329 on macOS/Linux)
+# Unit tests (62 test cases; 364 assertions on Windows)
 ctest --test-dir build --output-on-failure
 # or run them directly
 ./build/tests/tauri_tests
@@ -742,6 +785,11 @@ Selection principle: mature, cross-platform, zero/low runtime cost; JSON and log
   not a verbatim copy of `#[tauri::command]`; the return type is deduced as `auto`, so you cannot write `-> T`.
 - **Not compatible with the official `@tauri-apps/api` npm package**: the JS side provides this project's own,
   interface-compatible `window.__TAURI__`; see the wire protocol above and adapt it yourself if needed.
+- **`window.open()` and `target="_blank"` are not unified across platforms**: Windows navigates the current
+  webview to the requested URL (the navigation handler still decides); macOS and Linux ignore the request, and
+  a page-driven download (`a[download]`, `Content-Disposition: attachment`) is only handled by WebView2.
+  Pages that need another window should create a second `WebviewWindow`, and files should be written from C++
+  (for example through `tauri::system::save_dialog()`).
 - **Platform differences in menus/tray/shortcuts**:
   - Window-scoped menus: supported on Windows/Linux (`Window::set_menu` / JS `win.setMenu`); macOS
     menus are inherently app-level, so the window-scoped API returns `Error::unsupported`.

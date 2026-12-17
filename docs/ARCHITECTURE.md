@@ -187,6 +187,8 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
 
 `tools/asset_embed.cpp` + `cmake/EmbedAssets.cmake` 在构建期扫描前端目录，
 生成 `std::unordered_map<std::string, std::string>`（键为 `/` 分隔的相对路径）。
+字节以 16 进制转义的字符串字面量输出，每段最多 4096 字节（低于 MSVC 单个字面量 16 KB 的上限）；
+CMake 模块按 `INPUT` 下的每个文件声明依赖，改了任何一个文件都会重新生成。
 示例默认开启内嵌，`HelloTauri` 可以脱离工作目录启动并正常加载页面
 （三个平台均已用 `--self-test` 验证）。
 
@@ -224,6 +226,13 @@ using CommandInvoker = void (*)(CommandContext&, const JsonRef&, const ResponseS
 - `Json` 解析错误包含字节位置；`decode_arg` 错误包含字段名；
 - 平台失败（窗口创建、WebView2 缺失）返回 `Error::window` / `Error::webview`，
   并在日志中给出 HRESULT。
+
+### 日志
+
+`src/core/log.cpp` 里的 `init_logger()` 默认建一个只写控制台的 `tauri` logger 并设为 spdlog 的默认
+logger。进程启动时它记住 spdlog 原本的默认 logger：调用时默认 logger 已经不是那一个，说明宿主程序
+自己配置过日志（例如同时写文件），这时不替换、也不改级别，`logger()` 始终返回宿主当前的默认 logger。
+作为子工程接入时宿主多半有自己的日志体系，靠这一条保证 tauri-cpp 的日志和宿主的进同一个文件。
 
 ---
 
