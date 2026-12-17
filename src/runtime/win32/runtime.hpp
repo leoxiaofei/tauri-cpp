@@ -107,6 +107,9 @@ class WindowImpl {
   void request_close();
   /// Destroys the native window immediately.
   void force_destroy();
+  /// Cuts the link to the owning `WebviewCore`, so that destroying the window
+  /// no longer dispatches events to it.
+  void detach() noexcept { owner_ = nullptr; webview_ = nullptr; }
 
   /// Attaches a (not owned) web engine host to the window.
   void set_webview(WebViewHost* host) noexcept { webview_ = host; }

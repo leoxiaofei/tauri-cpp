@@ -822,7 +822,17 @@ void AppCore::request_exit(int code) {
 // WebviewCore
 // ---------------------------------------------------------------------------
 
-WebviewCore::~WebviewCore() = default;
+WebviewCore::~WebviewCore() {
+  // Platform backends dispatch the `Destroyed` window event through a raw
+  // pointer to this object, and `handle_window_event` self-retains to survive
+  // it. The destructor only runs once nothing owns the object any more, so that
+  // event could not be delivered: detach the backends before they tear the
+  // native window down. A failed `build()` ends here with the window already
+  // created.
+  alive = false;
+  if (webview) webview->destroy();
+  if (window) window->detach();
+}
 
 Window WebviewCore::window_handle() { return Window(shared_from_this()); }
 Webview WebviewCore::webview_handle() { return Webview(shared_from_this()); }
