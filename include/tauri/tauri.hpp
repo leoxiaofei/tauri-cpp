@@ -22,6 +22,7 @@
 #include "tauri/plugin.hpp"
 #include "tauri/plugins.hpp"
 #include "tauri/state.hpp"
+#include "tauri/system.hpp"
 #include "tauri/updater.hpp"
 #include "tauri/webview.hpp"
 #include "tauri/webview_window.hpp"

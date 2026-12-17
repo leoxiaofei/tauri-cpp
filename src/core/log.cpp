@@ -15,6 +15,12 @@ namespace {
 std::mutex g_logger_mutex;
 std::shared_ptr<spdlog::logger> g_logger;
 
+// The default logger as it is when the process starts. If the default logger is
+// a different one by the time init_logger() runs, the host application has
+// configured its own logging and tauri-cpp must not replace it.
+const std::shared_ptr<spdlog::logger> g_startup_default_logger = spdlog::default_logger();
+bool g_uses_host_logger = false;
+
 }  // namespace
 
 void init_logger(std::string level) {
@@ -25,6 +31,14 @@ void init_logger(std::string level) {
 #else
     level = "debug";
 #endif
+  }
+
+  if (spdlog::default_logger() != g_startup_default_logger) {
+    // The host already installed its own default logger (for example one that
+    // also writes a log file). Keep it, and leave its level to the host.
+    g_logger = spdlog::default_logger();
+    g_uses_host_logger = true;
+    return;
   }
 
   auto sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
@@ -41,11 +55,13 @@ void init_logger(std::string level) {
 std::shared_ptr<spdlog::logger> logger() {
   {
     std::lock_guard<std::mutex> lock(g_logger_mutex);
+    if (g_uses_host_logger) return spdlog::default_logger();
     if (g_logger) return g_logger;
   }
   // init_logger() takes the same mutex, so it must run unlocked.
   init_logger();
   std::lock_guard<std::mutex> lock(g_logger_mutex);
+  if (g_uses_host_logger) return spdlog::default_logger();
   return g_logger;
 }
 

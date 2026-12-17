@@ -65,13 +65,26 @@ std::string read_file(const fs::path& path) {
   return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
 
+// The bytes go out as hex-escaped string literals. A comma-separated
+// initializer list takes the compiler minutes and gigabytes on a few megabytes
+// of assets; string literals are cheap. Each literal holds at most
+// kChunkBytes bytes (12 KB of source), below MSVC's 16 KB limit per literal.
+constexpr std::size_t kChunkBytes = 4096;
+
 void write_byte_array(std::ostream& out, const std::string& name, const std::string& bytes) {
-  out << "static const unsigned char " << name << "[] = {";
-  for (std::size_t index = 0; index < bytes.size(); ++index) {
-    if (index % 24 == 0) out << "\n    ";
-    out << static_cast<unsigned>(static_cast<unsigned char>(bytes[index])) << ',';
+  static const char* kHex = "0123456789abcdef";
+  out << "static const char " << name << "[] =\n";
+  for (std::size_t offset = 0; offset < bytes.size(); offset += kChunkBytes) {
+    const std::size_t end = std::min(bytes.size(), offset + kChunkBytes);
+    out << "    \"";
+    for (std::size_t index = offset; index < end; ++index) {
+      const unsigned char byte = static_cast<unsigned char>(bytes[index]);
+      out << "\\x" << kHex[byte >> 4] << kHex[byte & 0x0f];
+    }
+    out << "\"\n";
   }
-  out << "\n};\n";
+  if (bytes.empty()) out << "    \"\"\n";
+  out << ";\n";
 }
 
 void emit_assets(std::ostream& out, const Options& options,
@@ -90,8 +103,8 @@ void emit_assets(std::ostream& out, const Options& options,
   index = 0;
   for (const auto& [relative, path] : assets) {
     out << "      {\"" << escape_cpp_string(relative) << "\",\n";
-    out << "       std::string(reinterpret_cast<const char*>(tauri_asset_" << index
-        << "), sizeof(tauri_asset_" << index << "))},\n";
+    out << "       std::string(tauri_asset_" << index << ", sizeof(tauri_asset_" << index
+        << ") - 1)},\n";
     ++index;
   }
   out << "  };\n  return &table;\n}\n";
@@ -99,8 +112,7 @@ void emit_assets(std::ostream& out, const Options& options,
   if (!options.config.empty()) {
     write_byte_array(out, "tauri_config_json", read_file(options.config));
     out << "\nconst std::string* tauri_embedded_config() {\n";
-    out << "  static const std::string config(reinterpret_cast<const char*>(tauri_config_json),\n";
-    out << "                                  sizeof(tauri_config_json));\n";
+    out << "  static const std::string config(tauri_config_json, sizeof(tauri_config_json) - 1);\n";
     out << "  return &config;\n}\n";
   }
 }

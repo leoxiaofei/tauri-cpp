@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 
 project(
   tauri_cpp
@@ -18,11 +18,14 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
-option(TAURI_BUILD_TESTS "Build the test suite" ON)
-option(TAURI_BUILD_EXAMPLES "Build the example applications" ON)
+# Examples, tests and packaging are built by default only when tauri-cpp is the
+# top-level project. Added through add_subdirectory(), only the library is built.
+option(TAURI_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+option(TAURI_BUILD_EXAMPLES "Build the example applications" ${PROJECT_IS_TOP_LEVEL})
 option(TAURI_BUILD_BENCHMARKS "Build the IPC benchmarks" OFF)
 option(TAURI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
-option(TAURI_ENABLE_PACKAGING "Generate installable packages for the example application" ON)
+option(TAURI_ENABLE_PACKAGING "Generate installable packages for the example application"
+       ${PROJECT_IS_TOP_LEVEL})
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /EHsc)

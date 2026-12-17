@@ -2,11 +2,28 @@
 #
 # Every dependency is referenced as a git submodule pinned to a release tag
 # (see .gitmodules). Run `git submodule update --init --recursive` first.
+#
+# When tauri-cpp is added to another project with add_subdirectory(), the host
+# may already provide some of these libraries. An existing `spdlog::spdlog`,
+# `asio::asio` (or `asio`) or `doctest::doctest` target is reused as is, so the
+# whole program links a single copy of each and the matching submodule is not
+# required.
 include_guard(GLOBAL)
 
 set(TAURI_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 
-foreach(dep yyjson spdlog asio doctest expected ed25519)
+set(TAURI_REQUIRED_DEPS yyjson expected ed25519)
+if(NOT TARGET spdlog::spdlog AND NOT TARGET spdlog)
+  list(APPEND TAURI_REQUIRED_DEPS spdlog)
+endif()
+if(NOT TARGET asio::asio AND NOT TARGET asio)
+  list(APPEND TAURI_REQUIRED_DEPS asio)
+endif()
+if(TAURI_BUILD_TESTS AND NOT TARGET doctest::doctest AND NOT TARGET doctest)
+  list(APPEND TAURI_REQUIRED_DEPS doctest)
+endif()
+
+foreach(dep IN LISTS TAURI_REQUIRED_DEPS)
   if(NOT EXISTS "${TAURI_DEPS_DIR}/${dep}")
     message(
       FATAL_ERROR
@@ -39,24 +56,38 @@ else()
 endif()
 
 # --- spdlog: fast structured logging (MIT) ----------------------------------
-set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
-set(SPDLOG_BUILD_EXAMPLE_HO OFF CACHE BOOL "" FORCE)
-set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(SPDLOG_BUILD_TESTS_HO OFF CACHE BOOL "" FORCE)
-set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "" FORCE)
-set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
-set(SPDLOG_USE_STD_FORMAT OFF CACHE BOOL "" FORCE)
-add_subdirectory("${TAURI_DEPS_DIR}/spdlog" "${CMAKE_BINARY_DIR}/_deps/spdlog"
-                 EXCLUDE_FROM_ALL)
+if(TARGET spdlog::spdlog)
+  message(STATUS "  spdlog          : reuses the host target spdlog::spdlog")
+else()
+  set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_BUILD_EXAMPLE_HO OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_BUILD_TESTS_HO OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_USE_STD_FORMAT OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${TAURI_DEPS_DIR}/spdlog" "${CMAKE_BINARY_DIR}/_deps/spdlog"
+                   EXCLUDE_FROM_ALL)
+endif()
 
 # --- asio: standalone asynchronous I/O / thread pool (BSL-1.0) --------------
+# The host's asio target is reused when present: its include path, compile
+# definitions and system libraries stay under the host's control.
 add_library(tauri_asio INTERFACE)
-target_include_directories(tauri_asio INTERFACE "${TAURI_DEPS_DIR}/asio/asio/include")
-target_compile_definitions(tauri_asio INTERFACE ASIO_STANDALONE ASIO_NO_DEPRECATED
-                                               ASIO_HAS_STD_ATOMIC)
-if(WIN32)
-  target_link_libraries(tauri_asio INTERFACE ws2_32 mswsock)
-  target_compile_definitions(tauri_asio INTERFACE _WIN32_WINNT=0x0A00)
+if(TARGET asio::asio)
+  target_link_libraries(tauri_asio INTERFACE asio::asio)
+  message(STATUS "  asio            : reuses the host target asio::asio")
+elseif(TARGET asio)
+  target_link_libraries(tauri_asio INTERFACE asio)
+  message(STATUS "  asio            : reuses the host target asio")
+else()
+  target_include_directories(tauri_asio INTERFACE "${TAURI_DEPS_DIR}/asio/asio/include")
+  target_compile_definitions(tauri_asio INTERFACE ASIO_STANDALONE ASIO_NO_DEPRECATED
+                                                 ASIO_HAS_STD_ATOMIC)
+  if(WIN32)
+    target_link_libraries(tauri_asio INTERFACE ws2_32 mswsock)
+    target_compile_definitions(tauri_asio INTERFACE _WIN32_WINNT=0x0A00)
+  endif()
 endif()
 
 # --- tl::expected: C++17 std::expected substitute (CC0-1.0) -----------------
@@ -65,5 +96,10 @@ target_include_directories(tauri_expected INTERFACE "${TAURI_DEPS_DIR}/expected/
 
 # --- doctest: header-only testing framework (MIT) ---------------------------
 add_library(tauri_doctest INTERFACE)
-target_include_directories(tauri_doctest INTERFACE "${TAURI_DEPS_DIR}/doctest")
-
+if(TARGET doctest::doctest)
+  target_link_libraries(tauri_doctest INTERFACE doctest::doctest)
+elseif(TARGET doctest)
+  target_link_libraries(tauri_doctest INTERFACE doctest)
+else()
+  target_include_directories(tauri_doctest INTERFACE "${TAURI_DEPS_DIR}/doctest")
+endif()

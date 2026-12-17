@@ -7,7 +7,8 @@ add_executable(tauri_tests
   test_plugins.cpp
   test_menu.cpp
   test_updater.cpp
-  test_capabilities.cpp)
+  test_capabilities.cpp
+  test_log.cpp)
 target_link_libraries(tauri_tests PRIVATE tauri tauri_doctest)
 target_include_directories(tauri_tests PRIVATE "${PROJECT_SOURCE_DIR}/include"
                                                    "${PROJECT_SOURCE_DIR}/src")

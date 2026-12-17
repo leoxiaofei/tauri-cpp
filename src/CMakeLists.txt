@@ -36,6 +36,7 @@ set(TAURI_CORE_SOURCES
     core/menu.cpp
     core/capabilities.cpp
     core/tray.cpp
+    core/system.cpp
     plugins/util.cpp
     plugins/fs.cpp
     plugins/dialog.cpp
