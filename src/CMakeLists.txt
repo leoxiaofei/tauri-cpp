@@ -73,6 +73,12 @@ target_link_libraries(tauri PUBLIC tauri_yyjson spdlog::spdlog tauri_asio tauri_
                                 tauri_ed25519)
 target_compile_features(tauri PUBLIC cxx_std_17)
 
+if(MSVC)
+  # TAURI_COMMAND and friends rely on the conforming preprocessor (argument
+  # counting over parenthesized tuples); consumers of the headers need it too.
+  target_compile_options(tauri PUBLIC /Zc:preprocessor)
+endif()
+
 if(WIN32)
   target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=1
                                    PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
