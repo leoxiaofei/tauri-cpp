@@ -96,7 +96,12 @@ elseif(APPLE)
 else()
   target_compile_definitions(tauri PUBLIC TAURI_PLATFORM_WINDOWS=0
                                     PRIVATE TAURI_CPP_VERSION="${PROJECT_VERSION}")
-  find_package(CURL REQUIRED)
+  # The updater needs libcurl. A host project that already provides a
+  # `CURL::libcurl` target (for example one that builds curl itself) is reused
+  # as is, so the program links a single copy; otherwise the system library.
+  if(NOT TARGET CURL::libcurl)
+    find_package(CURL REQUIRED)
+  endif()
   target_link_libraries(tauri PRIVATE PkgConfig::GTK3 PkgConfig::WEBKITGTK CURL::libcurl)
 
   # Optional X11 backend: enables system-wide shortcuts on X11 sessions.
