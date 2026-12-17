@@ -904,20 +904,27 @@ void WebViewHost::Impl::attach_handlers() {
             LPWSTR message = nullptr;
             const HRESULT as_string = args->TryGetWebMessageAsString(&message);
             logger()->debug("WebMessageReceived: hr=0x{:08x}", static_cast<unsigned>(as_string));
+            std::string text;
             if (SUCCEEDED(as_string) && message != nullptr) {
-              if (core_ != nullptr && core_->app != nullptr) {
-                core_->app->handle_ipc_message(core_->shared_from_this(), wide_to_utf8(message));
-              }
+              text = wide_to_utf8(message);
               CoTaskMemFree(message);
-              return S_OK;
-            }
-            LPWSTR json = nullptr;
-            if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json != nullptr) {
-              if (core_ != nullptr && core_->app != nullptr) {
-                core_->app->handle_ipc_message(core_->shared_from_this(), wide_to_utf8(json));
+            } else {
+              LPWSTR json = nullptr;
+              if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json != nullptr) {
+                text = wide_to_utf8(json);
+                CoTaskMemFree(json);
               }
-              CoTaskMemFree(json);
             }
+            if (text.empty()) return S_OK;
+            // Handle the message between message-loop iterations, not inside
+            // this callback: WebView2 does not complete its own asynchronous
+            // work (creating another controller, adding a script) while one of
+            // its handlers has not returned, so a command that waits for it
+            // would block until it times out.
+            auto app = core_->app;
+            auto self = core_->shared_from_this();
+            EventLoop::instance().post(
+                [app, self, text = std::move(text)] { app->handle_ipc_message(self, text); });
             return S_OK;
           })
           .Get(),
