@@ -21,7 +21,9 @@
 #include <cwctype>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "../../core/internal.hpp"
@@ -60,6 +62,14 @@ bool pump_until(const std::function<bool()>& predicate, DWORD timeout_ms = 20000
     Sleep(1);
   }
   return true;
+}
+
+/// HRESULT as `0x80004005`, for error messages. The creation callbacks report
+/// the real failure code; without it every failure reads as a timeout.
+std::string hresult_text(HRESULT hr) {
+  std::ostringstream out;
+  out << "0x" << std::hex << std::uppercase << static_cast<std::make_unsigned_t<HRESULT>>(hr);
+  return out.str();
 }
 
 DWORD dpi_for_window(HWND hwnd) {
@@ -809,9 +819,12 @@ Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& option
         return unexpected(Error::webview("WebView2 runtime is not installed (error " +
                                          std::to_string(create_result) + ")"));
       }
-      if (!pump_until([&] { return done->load(); }, 20000) || FAILED(environment_result) ||
-          environment == nullptr) {
-        return unexpected(Error::webview("failed to create the WebView2 environment"));
+      if (!pump_until([&] { return done->load(); }, 20000)) {
+        return unexpected(Error::webview("timed out creating the WebView2 environment"));
+      }
+      if (FAILED(environment_result) || environment == nullptr) {
+        return unexpected(Error::webview("creating the WebView2 environment failed (" +
+                                         hresult_text(environment_result) + ")"));
       }
     }
   }
@@ -835,9 +848,14 @@ Result<void> WebViewHost::Impl::create(HWND parent, const WebViewOptions& option
   if (FAILED(hr)) {
     return unexpected(Error::webview("failed to create the WebView2 controller"));
   }
-  if (!pump_until([&] { return done->load(); }, 20000) || FAILED(controller_result) ||
-      webview_ == nullptr) {
+  if (!pump_until([&] { return done->load(); }, 20000)) {
     return unexpected(Error::webview("timed out creating the WebView2 controller"));
+  }
+  if (FAILED(controller_result) || webview_ == nullptr) {
+    // A Windows service (session 0) has no desktop for the browser process to attach to; the
+    // controller callback then completes almost immediately with an error instead of timing out.
+    return unexpected(Error::webview("creating the WebView2 controller failed (" +
+                                     hresult_text(controller_result) + ")"));
   }
 
   controller_->put_IsVisible(TRUE);
